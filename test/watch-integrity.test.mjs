@@ -20,6 +20,7 @@ import path from 'node:path';
 
 import {
   runGit,
+  RUN_GIT_MAX_BUFFER,
   gitLines,
   parsePorcelainV2Entry,
   watchBaselinePath,
@@ -75,6 +76,35 @@ test('runGit: formats error with message when no stderr', () => {
     () => runGit('/repo', ['log'], fakeExec),
     /git -C \/repo log failed: spawn ENOENT/,
   );
+});
+
+test('runGit: passes a maxBuffer of RUN_GIT_MAX_BUFFER', () => {
+  let seen;
+  const fakeExec = (cmd, args, opts) => { seen = opts; return 'x'; };
+  runGit('/repo', ['diff'], fakeExec);
+  assert.equal(seen.maxBuffer, RUN_GIT_MAX_BUFFER);
+  assert.ok(RUN_GIT_MAX_BUFFER > 1024 * 1024);
+});
+
+test('runGit: captures a whole-branch diff larger than the 1 MiB execFileSync default', () => {
+  // Regression: finish-step hashes `git diff --no-color <base>...HEAD`; a branch diff over
+  // 1 MiB died with spawnSync git ENOBUFS and blocked recording a passing verification.
+  const repo = mkdtempTracked(path.join(os.tmpdir(), 'mp-rungit-big-'));
+  const g = (...a) => runGit(repo, a);
+  g('init', '-q', '-b', 'main');
+  g('config', 'user.email', 't@example.invalid');
+  g('config', 'user.name', 'T');
+  fs.writeFileSync(path.join(repo, 'a.txt'), 'base\n');
+  g('add', 'a.txt');
+  g('commit', '-q', '-m', 'base');
+  g('checkout', '-q', '-b', 'big');
+  const line = 'x'.repeat(99) + '\n';
+  fs.writeFileSync(path.join(repo, 'big.txt'), line.repeat(15000)); // ~1.5 MB of added lines
+  g('add', 'big.txt');
+  g('commit', '-q', '-m', 'big');
+  const diff = runGit(repo, ['diff', '--no-color', 'main...HEAD']);
+  assert.ok(diff.length > 1024 * 1024, 'diff length ' + diff.length);
+  assert.ok(diff.includes('+++ b/big.txt'));
 });
 
 // ── gitLines ────────────────────────────────────────────────────────────────
