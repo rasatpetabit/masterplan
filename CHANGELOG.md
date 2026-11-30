@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [10.2.9] — 2026-11-30
+
+Fixes recording a passing finish verification on a branch whose diff is larger than 1 MiB.
+
+### Fixed
+
+- **Large branch diffs at finish:** `runGit` in `lib/watch-integrity.mjs` captured git output with the `execFileSync` default 1 MiB `maxBuffer`, so `mp finish-step --verify-passed` died with `spawnSync git ENOBUFS` (exit 4) while hashing `git diff --no-color <base>...HEAD` for the `verify_passed` binding when that diff exceeded 1 MiB. `runGit` now captures up to 64 MiB (`RUN_GIT_MAX_BUFFER`), the bound the other full-diff readers already use; a real-git test covers a 1.5 MB branch diff.
+
 ## [10.2.8] — 2026-11-26
 
 Fixes install-step push probes in repositories that have an `origin` remote but no local `main` or `master`: recording such a step no longer fails after the step has run.
