@@ -45,3 +45,40 @@ wave can declare that file in the two spellings and pass the disjointness check.
 Two implementers can then be dispatched onto one file. Recording a changed file
 that is declared both ways, with one task approved and one blocked, is refused
 separately; this dispatch hole remains.
+
+## 4. The recorder does not check the inner shape of an embedded review
+
+**Hit during:** review of the task-review recording change, 2026-12-03. Not fixed
+here; v10.2.9 behaves the same.
+
+`recordWaveResult` marks a task done on a review object that arrives embedded in a
+result (`digest.review` or `item.review`) when a matching `review_input` binds it
+to the current bytes. It checks that the value is an object and applies
+`taskReviewBlocksWave` to it: `verdict` is `approve`, `reviewer_unavailable` is
+not set, and none of the six harness flags is set. It checks nothing else in the
+object, so each of these reads as an approval and the task is recorded:
+
+- a `harness` that is not an object (`false`, `[]`, a string): its flags read as
+  unset;
+- `harness: {}`: no flag is set;
+- an approval that also carries `blocking_findings`.
+
+A submitted receipt (`--reviews-file`) is held to more: `projectReviewRecord`
+refuses a `harness` that is not an object, and `canonicalizeSubmittedReview`
+refuses an approval with blocking findings. A receipt with `harness: {}` is
+accepted there as well and stored with every flag unset. Nowhere does masterplan
+require a harness block to say that coverage was complete, only that it does not
+say the opposite.
+
+The two-phase command flow does not produce such an embedded object; a result
+built by hand can. **To verify a fix:** add `{ ...approve, harness: false }`,
+`{ ...approve, harness: {} }` and `{ verdict: 'approve', harness: {} }` to the
+values of the test `review flow invariant: a task is recorded done only on an
+approving review` (`test/dispatch-wave.native.test.mjs`), labelled `object, does
+not approve`. Today each is recorded done in 10 of its 30 cases.
+
+**Options, none taken yet:** validate an embedded review the way a submitted
+receipt is validated; count an embedded approval only when a review event for the
+same bytes backs it (durable, or deferred into the same recording); require a
+harness block to carry every flag. Each changes what evidence a stored result, a
+native payload and a fresh receipt may supply, so it needs a design of its own.
