@@ -36,6 +36,15 @@ const CARVE_OUT = slice('**Carve-out marker.**', '**Turn-close routing', 'the §
 const TERMINATOR = slice('**Turn-close routing', '## 2e — Worktree locus model', 'the §2d turn-close routing paragraph');
 const TURN_CLOSE_4 = slice('A turn that finished useful work but hit no gate', 'Otherwise close cleanly.', 'the §4 turn-close paragraph');
 
+test('execution review records the batch before edits and keys the stop-set to mp ops', () => {
+  const completion = flat(slice('## 2a —', '### Active-wave plan amendments', 'execution recording'));
+  const stops = flat(slice('**The COMPLETE stop-set**', '**Explicitly forbidden**', 'the §2d stop-set'));
+  assert.match(completion, /submit the whole review batch, including blocking receipts, before editing/i);
+  assert.match(completion, /op:'rework_blocked_tasks'.*does not advance the wave/);
+  assert.match(stops, /ask:'blocking-reviews'/);
+  assert.doesNotMatch(stops, /a `blocking` review verdict/);
+});
+
 test('the §2d carve-out paragraph exists and still teaches the literal marker token', () => {
   assert.ok(flat(CARVE_OUT).includes('**`<mp-autoprogress>`**'), 'the marker token itself must stay taught');
   assert.ok(flat(CARVE_OUT).includes('auq-guard.sh'), 'the global Stop guard the marker stands down must stay named');

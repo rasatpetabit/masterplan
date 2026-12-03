@@ -3254,3 +3254,116 @@ test('review flow: retry issues only blocked tasks with their earlier blocking f
   assert.deepEqual(jobs.map((job) => job.prior_blocking_findings), [fx.block(2).blocking_findings, fx.block(3).blocking_findings]);
   assert.deepEqual(jobs.map((job) => job.already_issued), [false, false]);
 });
+
+test('review flow: a mixed independent batch commits only the approval and returns rework with both findings', async () => {
+  const fx = await reviewFlowFixture();
+  const first = fx.mixed();
+  assert.equal(first.op, 'rework_blocked_tasks');
+  assert.equal(first.ask, undefined);
+  assert.deepEqual(first.recorded, [1]);
+  assert.deepEqual(first.tasks, [2, 3]);
+  assert.deepEqual(first.blocking_reviews.map(({ id, verdict, findings }) => [id, verdict, findings[0].summary]),
+    [[2, 'rework', 'fix task 2'], [3, 'rework', 'fix task 3']]);
+  assert.deepEqual(readState(fx.statePath).tasks.map((t) => t.status), ['done', 'pending', 'pending']);
+  assert.equal(git(fx.WT, 'diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD'), 'src/1.txt');
+});
+
+test('review flow: record mixed batch then fix and review exactly two tasks to complete the wave', async () => {
+  const fx = await reviewFlowFixture();
+  const firstJobs = fx.record();
+  assert.deepEqual(firstJobs.pending_reviews.map((job) => job.task_id), [1, 2, 3]);
+  const first = fx.phaseB(fx.result, firstJobs, { 1: x22Approval, 2: fx.block(2), 3: fx.block(3) });
+  assert.equal(first.op, 'rework_blocked_tasks');
+  assert.deepEqual(first.recorded, [1]);
+  for (const id of [2, 3]) write(fx.WT, `src/${id}.txt`, `fixed ${id}\n`);
+  const retry = await fx.retry([2, 3]);
+  const phaseA = fx.record(retry);
+  assert.deepEqual(phaseA.pending_reviews.map((job) => job.task_id), [2, 3]);
+  const final = fx.phaseB(retry, phaseA, { 2: x22Approval, 3: x22Approval });
+  assert.deepEqual(final.recorded, [2, 3]);
+  assert.equal(final.cleared, true);
+  assert.equal(final.next.action, 'complete');
+  assert.deepEqual(readState(fx.statePath).tasks.map((t) => t.status), ['done', 'done', 'done']);
+  assert.equal(git(fx.WT, 'rev-parse', 'HEAD^'), first.commits.code);
+  assert.deepEqual(x22Events(fx).trim().split('\n').map(JSON.parse)
+    .filter((e) => e.type === 'task_adversary_review').map((e) => e.data.task), [1, 2, 3, 2, 3]);
+});
+
+test('review flow: a returning blocked task with unchanged artifact asks without issuing a job', async () => {
+  const fx = await reviewFlowFixture([1]);
+  const initial = fx.record();
+  fx.phaseB(fx.result, initial, { 1: fx.block(1) });
+  const retry = await fx.retry([1]);
+  const before = x22Events(fx);
+  const returned = fx.record(retry);
+  assert.equal(returned.op, 'ask');
+  assert.equal(returned.ask, 'blocking-reviews');
+  assert.equal(returned.pending_reviews, undefined);
+  assert.match(returned.reason, /unchanged/);
+  assert.deepEqual(returned.blocking_reviews[0].findings[0], fx.block(1).blocking_findings[0]);
+  const phaseB = fx.phaseB(retry, initial, { 1: x22Approval });
+  assert.equal(phaseB.op, 'ask');
+  assert.equal(phaseB.ask, 'blocking-reviews');
+  assert.deepEqual(phaseB.recorded, []);
+  assert.equal(x22Events(fx), before);
+  assert.equal(readState(fx.statePath).tasks[0].status, 'pending');
+});
+
+test('review flow: continue resumes an interrupted mixed recording and returns the rework op', async (t) => {
+  const fx = await reviewFlowFixture();
+  const phaseA = fx.record();
+  const records = { 1: x22Approval, 2: fx.block(2), 3: fx.block(3) };
+  const providedReviews = Object.fromEntries(phaseA.pending_reviews.map(({ task_id, diff_sha }) =>
+    [task_id, { ...records[task_id], diff_sha }]));
+  let deferredEvents;
+  const result = await reviewNativeResult({ statePath: fx.statePath, result: fx.result, policy: dispatchFixture,
+    providedReviews, onReviewEvents: (events) => { deferredEvents = events; } });
+  const rename = fs.renameSync;
+  const fault = t.mock.method(fs, 'renameSync', (from, to) => {
+    rename(from, to);
+    if (String(to).endsWith('/.wave-recording.json')) throw new Error('injected crash after journal');
+  });
+  try {
+    assert.throws(() => recordWaveResult({ statePath: fx.statePath, result, deferredEvents,
+      finalizeDispatch: true }), /injected crash after journal/);
+  } finally { fault.mock.restore(); }
+  assert.equal(hasWaveRecording(fx.statePath), true);
+  const resumed = continueRun({ statePath: fx.statePath, now: 3100, policy: dispatchFixture });
+  assert.equal(resumed.op, 'rework_blocked_tasks');
+  assert.deepEqual(resumed.tasks, [2, 3]);
+  assert.equal(hasWaveRecording(fx.statePath), false);
+  assert.deepEqual(readState(fx.statePath).tasks.map((t) => t.status), ['done', 'pending', 'pending']);
+});
+
+test('review flow: committed-recovery rework still asks and never redispatches', async () => {
+  const fx = await reviewFlowFixture([1]);
+  git(fx.WT, 'add', '--', 'src/1.txt');
+  git(fx.WT, 'commit', '-qm', 'recovered candidate');
+  const head = git(fx.WT, 'rev-parse', 'HEAD');
+  const selector = [`--recovery-repo=${fx.WT}`, `--recovery-head=${head}`];
+  const phaseA = fx.record(fx.result, null, selector);
+  const { identity } = phaseA.pending_reviews[0];
+  const recorded = fx.record(fx.result, { 1: { ...fx.block(1), identity } }, selector);
+  assert.equal(recorded.op, 'ask');
+  assert.equal(recorded.ask, 'blocking-reviews');
+  assert.deepEqual(recorded.recorded, []);
+  assert.equal(readState(fx.statePath).active_run.review_recovery, true);
+  const resumed = continueRun({ statePath: fx.statePath, now: 3100, policy: dispatchFixture });
+  assert.equal(resumed.op, 'ask');
+  assert.equal(resumed.ask, 'blocking-reviews');
+  assert.equal(git(fx.WT, 'rev-parse', 'HEAD'), head);
+});
+
+test('review flow: an older sequencer gets self-contained rework instructions and no durable advance', async () => {
+  const fx = await reviewFlowFixture();
+  const first = fx.mixed();
+  assert.equal(first.op, 'rework_blocked_tasks');
+  assert.match(first.reason, /rework.*redispatch/i);
+  assert.match(first.reason, /do not advance.*approved/i);
+  assert.deepEqual(first.tasks, [2, 3]);
+  assert.deepEqual(first.blocking_reviews.map((r) => r.id), first.tasks);
+  assert.equal(first.cleared, false);
+  const state = readState(fx.statePath);
+  assert.deepEqual(state.active_run.review_rework, first.tasks);
+  assert.deepEqual(state.tasks.filter((t) => first.tasks.includes(t.id)).map((t) => t.status), ['pending', 'pending']);
+});

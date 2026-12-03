@@ -46,9 +46,11 @@ Wave-completion mapping (`recordWaveResult`):
 - Incomplete harness coverage (degraded, timed out, stalled, deadline exceeded, unreviewed
   regions, extraction degradation) → block even if a contradictory `approve` appears.
 
-**A mandatory execution-review failure blocks the wave gate.** The orchestrator already routes a
-non-empty `blocking_reviews[]` through `AskUserQuestion` and must not silently continue. Failed
-reviews never satisfy re-entry; the next attempt re-invokes the native review.
+**A mandatory execution-review failure blocks its task.** `mp` returns `rework_blocked_tasks`
+for an ordinary independent wave: rework the named tasks and redispatch only those. It returns
+`ask:'blocking-reviews'` when partial recording is refused, the artifact is unchanged, or the
+block is committed-recovery rework. Do not advance past that ask. Failed reviews never satisfy
+re-entry; a changed artifact is reviewed again, and unchanged bytes are not.
 
 Review remains read-only: it never implements a task and never commits. Implementation stays
 inline. D6 still reverts undeclared writes after review, independent of review approval.

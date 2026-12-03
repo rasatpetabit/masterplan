@@ -272,11 +272,14 @@ Masterplan does **not** own the review engine. When review is on, for every `don
    authorizes the entire batch before opening a write-ahead recording (see below). Review
    evidence is written before task marks; the journal carries the whole accepted batch if the
    state, event log, or Git commits lag.
-5. Records a successful digest as `done` only when the authoritative review does not
-   block. A blocking review settles the dispatch attempt, not the task. The active
-   marker retains the task for rework; `continue` redispatches it without resetting its
-   files or treating its retained edits as pre-existing dirt. The code commit excludes
-   those paths, while disjoint approved siblings keep their commits and review evidence.
+5. Submit the whole batch before editing, including blockers. An ordinary blocking review
+   settles the dispatch attempt, not the task. The recorder (or `continue` completing an
+   interrupted recording) returns `rework_blocked_tasks`; `continue` redispatches unfinished
+   tasks without resetting their files. Disjoint approved siblings keep their commits and
+   review evidence. The recorder refuses partial recording without writes if any task in the
+   wave depends on another task in it, or if a changed file belongs to accepted and blocked
+   tasks. Refused partial recording, committed recovery and standing blockers on unchanged
+   bytes return `ask:'blocking-reviews'` instead of ordinary rework.
 
 All chunking, retries, reconciliation, findings extraction, and verdict semantics live in the
 harness-native review engine (`/srv/workflows/policy/dispatch.md`, fed by model-free C1 intent from

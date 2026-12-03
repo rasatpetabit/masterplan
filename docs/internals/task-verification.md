@@ -158,9 +158,11 @@ The harness review record is projected by `lib/task-review.mjs` into the **canon
 | `error` | task + failure reason |
 | incomplete harness coverage (degraded, timed out, stalled, deadline exceeded, unreviewed regions, extraction degraded) | treated as blocking even if a contradictory `approve` appears |
 
-A non-empty `blocking_reviews[]` is the same-turn fail-closed wave gate: the orchestrator surfaces
-it via `AskUserQuestion` and does not silently continue. A mandatory review failure never
-satisfies re-entry.
+A blocking review never records its task done. For an ordinary independent wave, `mp` returns
+`rework_blocked_tasks`: the orchestrator reworks the named pending tasks and redispatches only
+those, without asking merely because the review blocked. `mp` returns `ask:'blocking-reviews'`
+when partial recording is refused, the blocked artifact is unchanged, or the block is
+committed-recovery rework. A mandatory review failure never satisfies re-entry.
 
 Legacy events without `data.review` still re-drive conservatively (pre-centralization verdict
 prose is mapped only at the reader seam). New events are never interpreted from prose.

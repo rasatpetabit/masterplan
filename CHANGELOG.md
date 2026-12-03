@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Native task review descriptors provide the exact diff as a temporary file. Ordinary review attempts identify a previously issued hash for receipt reuse and carry recorded blockers into retry briefs.
+- An ordinary blocking task review is rework for the unfinished tasks, decided by `mp` (`rework_blocked_tasks`). Recording still asks when a wave contains a same-wave dependency, when a blocked task returns unchanged, or when the block is committed recovery. A wave with a same-wave dependency records only when every remaining task is approved together.
 
 ## [10.2.9] — 2026-11-30
 

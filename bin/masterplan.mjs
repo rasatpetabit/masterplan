@@ -4434,6 +4434,10 @@ async function main() {
         skillRoot: resolveInstalledSkillRoot(flags, statePath),
       })
         .then((reviewedResult) => {
+          if (reviewedResult?.review_outcome === 'native-review-blocked') {
+            out(reviewedResult.review_block);
+            return;
+          }
           // Phase A: reviews are still owed — hand the orchestrator the native review
           // descriptors instead of recording. NOTHING is marked until reviews land.
           if (reviewedResult?.review_outcome === 'native-review-pending'

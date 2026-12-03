@@ -106,6 +106,8 @@ dispatch, every `AskUserQuestion`, and ALL network ops (`git push`, `gh`, the na
    | op | do |
    |---|---|
    | `dispatch_fabric` | The ONLY execute-wave path (L2 Workflow / foreground fork deleted). `cd "<op.cwd>"` FIRST (§2e¶3). Run `mp dispatch-wave --state=<path>` (add `--reviews-file=<task-sizing.json>` to size per-task review before first launch as documented in [Harness-Native Per-Task Review](../docs/internals/wave-dispatch.md#harness-native-per-task-review-caller--recorder-only); ONE deterministic command — dispatch AND record complete inside it; pass `--codex-suppressed` when §0 host-detect reported a Codex host — prepare inputs frozen into the record's `routing_inputs`; Guard-D ownership acquired inside the command). It re-derives routed tasks via `prepareWave`, preserves `bounded-edit` task defaults, and returns a NATIVE SPAWN PLAN — model-free intent descriptors (phase, agent, and when configured use case/stakes/constraints). Pi executes these through its governed parallel subagent boundary; Claude Code uses named agents with host-native selection and no model override; Codex executes foreground-sequentially without recursive spawning. The wave-dispatch record persists status `pending` BEFORE launch (two-phase launch marker: wave token on every child label+prompt; `probeWaveToken` recovery matches the harness job list before any re-dispatch). When `state.review.adversary` is on, after implement + local verify it captures each done task's full edit-locus diff and freezes `review_context` into the record; `mp record-result` then runs the two-phase native review seam (`run_native_reviews`) — masterplan is caller/recorder only, no local review engine. Then the SAME `record-result` transaction — digests carry the native dispatch provenance and canonical review projections. Idempotent on the wave-dispatch record `(run_id, wave, 'dispatch_fabric')` persisted BEFORE launch. Act on the embedded record outcome per §2a step 2. NO promote — there is no background Workflow; a crash re-emits this op on the next `continue`. |
+   | `rework_blocked_tasks` | An interrupted recording finished. Handle the returned wave rework in §2a step 2; do not advance the wave. |
+   | `ask` `ask:'blocking-reviews'` | Surface the reason and standing findings via §2a step 2; do not retry blindly or advance. |
    | `dispatch_plan` | Planning fan-out (READ-ONLY). Run `mp dispatch-plan` (or the continue-emitted planning op) to send subsystem-planner work items with phase `plan` through the governed host boundary with enumerated accessible roots; stage fragments then merge/validate/review as today. |
    | `stop` `reason:'wait'` | A live fabric wave owns the work. Report it and close — completion re-invokes the controller. |
       | `ask` `ask:'gate'` | Re-render the durable gate's `AskUserQuestion` (CD-9). **Finalization gates** (`verification_failed` / `no_verification_command` / `docs_normalize` / `branch_finish`): re-render via `mp finish-step --state=<path>` — its `ask:'gate'` op carries the full payload (incl. the rehydrated codex digest for `branch_finish`) — and act per the **§2c** answer flags (the clear-gate + bundle commit run inside the subcommand). Other gates: named option → act, `mp clear-gate`, `git -C "<MAIN>"` commit the bundle, re-enter the loop. Free-text / no clear answer → keep the gate, respond, close. NEVER auto-proceed regardless of autonomy (the durable marker outranks a native AUQ that can't survive compaction). |
@@ -157,6 +159,7 @@ considering any reset or redispatch; `mp record-result --reconcile` runs the sam
    those findings, the changed lines and what they touch. In phase B, pass the review records via
    `--reviews-file`, carrying the SHA of the bytes actually reviewed as `diff_sha`. The caller can
    remove these private scratch files once no reviewer needs them, including superseded files.
+   **Submit the whole review batch, including blocking receipts, before editing any task files.**
    The recorder authorizes the batch before appending review events or marking tasks done.
 
    **Committed-recovery mode** (`--recovery-repo=<path> --recovery-head=<full-40-hex-oid>`, both
@@ -173,17 +176,22 @@ considering any reset or redispatch; `mp record-result --reconcile` runs the sam
    - `outcome:'lost-to-other'` → NOTHING was written; a second session took this bundle over while
      our wave ran. **STOP** — surface the takeover via `AskUserQuestion` (reclaim via
      `mp acquire-owner --force`, or abandon this session's recording) (Guard D, §2e¶8).
-   - `failed[]` / `qctl[]` / `blocking_reviews[]` non-empty → surface via `AskUserQuestion` (§4) —
-     never silently loop. `blocking_reviews[]` is the fail-closed execution-review gate: `rework`,
-     `reject`, `error`, and incomplete harness coverage from the native review seam all land
-     here. Failed/blocked tasks stay `pending` with the marker intact; `next` is
-     `recover_wave` for only the unfinished tasks. After a blocking review, keep the
-     task's scoped edits for rework; do not check them out or clean them. An ordinary native
-     retry commits only the retried tasks’ authorized files, not completed siblings’ work.
-     An explicit committed-recovery block keeps its frozen base and requires that recovery
-     path, not ordinary redispatch. Inspect the original preservation checks before retrying:
-     even the recorder's own state commit can move watched MAIN HEAD and cause refusal.
-     Do not retry blindly or refresh the baseline. `qctl` tasks hand to §6.
+   - `op:'ask'`, `ask:'blocking-reviews'` → surface `reason` and `blocking_reviews[]` via
+     `AskUserQuestion` (§4). `mp` issues this ask for refused partial recording, standing
+     blockers on unchanged bytes, and committed-recovery rework. A refused partial batch
+     writes nothing. A wave with same-wave dependencies records only when all remaining
+     tasks are approved together. Committed recovery keeps its frozen base and requires its
+     explicit recovery path. Inspect preservation before retrying: even the recorder's own
+     state commit can move watched MAIN HEAD. Do not reset, clean, or refresh the baseline.
+   - `failed[]` non-empty → surface the implementation failures via `AskUserQuestion` (§4).
+     `qctl[]` hands off to §6.
+   - `op:'rework_blocked_tasks'` → ordinary rework; this op does not advance the wave.
+     Recordings keep approved tasks done and committed; the named tasks stay pending.
+     Rework those tasks using `blocking_reviews[]`, preserving their scoped edits, then run
+     `mp continue` to redispatch only unfinished tasks. The retry commits only those tasks'
+     authorized files. Do not ask just because a review blocked. If a finding contradicts
+     the run's intent or spec, ask the operator; likewise surface host refusal of a further
+     review round. No blocked task advances without a fresh approving review.
    - `outcome:'scope-amended-after-launch'` → **nothing was written, reverted, cleaned or
      committed**. `files[]` names changed paths outside the frozen launch scope that match
      the active wave's task declarations or an audited amendment. If the amendment was
@@ -368,8 +376,10 @@ gates under that contract and restates nothing from it:
 
 - The §2 `ask:'gate'` op for any durable gate: `branch_finish`, `publication`, `verification_failed`, `no_verification_command`, `docs_normalize`, `intent_unmet`, `deploy_failed`, `deploy_indeterminate`, `no_definition_of_done`, `final_check_invalid`, `live_check_evidence_missing`, `intent_confirm`, `push_archive` — plus the `ask:'push-probe-indeterminate'` op (a re-probe could not verify the install push; halt and re-run, never record `pushed: no`).
 - A spec/plan **review FAIL** or a missing-subsystem REVISE (§2b step 5 / §3a).
-- A wave that surfaced a **failure** — a `failed`/`blocked` task or a `blocking` review verdict (§2a
-  completion) — or **blocker re-engagement** after the CD-4 ladder fails its rungs.
+- An implementation `failed`/`blocked` task, an `ask:'blocking-reviews'` op, a review finding
+  that contradicts the run's intent or spec, or host refusal of another review round (§2a).
+  Ordinary `rework_blocked_tasks` is not a stop. **Blocker re-engagement** after the CD-4
+  ladder fails its rungs still stops.
 - Re-entering an **in-progress brainstorm** (`run_skill resume-phase`, `phase==brainstorm`): continue / restart / stop.
 - The §3c **alignment clause confirmation**, once per anchor hash. It is a human check by
   construction — its whole value is that a person, not the auditor, verifies the decomposition of

@@ -89,6 +89,67 @@ const digest = (id, status, extra = {}) => ({
   review: extra.review ?? null,
 });
 
+function dependentWave() {
+  const files = ['src/a.txt', 'src/b.txt'];
+  const fx = makeFixture({
+    tasks: files.map((file, i) => ({ id: i + 1, wave: 1, status: 'pending', files: [file] })),
+    activeRun: { wave: 1, run_id: 'r1', task_id: 'wf1', scope: files, baseline: [] },
+  });
+  files.forEach((file) => write(fx.WT, file, `${file} candidate\n`));
+  appendEvent(fx.statePath, { type: 'test_fixture', summary: 'Before recording' });
+  fx.plan = (dep) => write(fx.bundleDir, 'plan.index.json', JSON.stringify({ tasks: [
+    { id: 1, key: 'prerequisite', wave: 1, files: [files[0]] },
+    { id: 2, key: 'dependent', wave: 1, files: [files[1]], deps: [dep] },
+  ] }));
+  fx.record = (review) => recordWaveResult({ statePath: fx.statePath, self: fx.self, now: 2000,
+    result: { wave: 1, tasks: [digest(2, 'done', { review: { verdict: 'clean' } }), digest(1, 'done', { review })] } });
+  fx.snapshot = () => ({
+    state: fs.readFileSync(fx.statePath),
+    events: fs.readFileSync(path.join(fx.bundleDir, 'events.jsonl')),
+    heads: [fx.MAIN, fx.WT].map((repo) => git(repo, 'rev-parse', 'HEAD')),
+    statuses: [fx.MAIN, fx.WT].map((repo) => git(repo, 'status', '--porcelain')),
+  });
+  return fx;
+}
+
+test('review flow: partial recording refuses same-wave dependencies by id and by key with zero writes', () => {
+  for (const dep of ['1', 'prerequisite']) {
+    const fx = dependentWave();
+    fx.plan(dep);
+    const before = fx.snapshot();
+    const result = fx.record({ verdict: 'rework', blocking_findings: [{ summary: 'Fix prerequisite' }] });
+    assert.equal(result.op, 'ask');
+    assert.equal(result.ask, 'blocking-reviews');
+    assert.deepEqual(result.dependency_links, [{ task_id: 2, depends_on: 1 }]);
+    assert.match(result.reason, /remaining tasks.*approved together/i);
+    assert.deepEqual(fx.snapshot(), before);
+    assert.deepEqual(readState(fx.statePath).tasks.map((task) => task.status), ['pending', 'pending']);
+  }
+});
+
+test('review flow: same-wave dependency allows an entirely approved batch', () => {
+  const fx = dependentWave();
+  fx.plan('prerequisite');
+  const result = fx.record({ verdict: 'clean' });
+  assert.equal(result.outcome, 'recorded');
+  assert.deepEqual(result.recorded, [2, 1]);
+  assert.equal(result.cleared, true);
+  assert.deepEqual(readState(fx.statePath).tasks.map((task) => task.status), ['done', 'done']);
+});
+
+test('review flow: relative and absolute declarations of a shared changed file refuse a mixed batch', () => {
+  const fx = dependentWave();
+  const state = readState(fx.statePath);
+  state.tasks[1].files = [path.join(fx.WT, 'src/a.txt')];
+  writeState(fx.statePath, state);
+  const before = fx.snapshot();
+  const result = fx.record({ verdict: 'rework', blocking_findings: [{ summary: 'Fix the shared file' }] });
+  assert.equal(result.op, 'ask');
+  assert.equal(result.ask, 'blocking-reviews');
+  assert.match(result.reason, /src\/a.txt is shared by accepted and review-blocked tasks/);
+  assert.deepEqual(fx.snapshot(), before);
+});
+
 test('clean wave: marks done, split commit lands, marker clears, next=complete', () => {
   const fx = makeFixture({
     tasks: [
