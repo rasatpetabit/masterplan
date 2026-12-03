@@ -3393,3 +3393,58 @@ test('review flow: rework without findings is malformed and the task is not reco
   assert.match(x22Events(fx), /malformed review record: rework without blocking findings/);
   assert.doesNotMatch(x22Events(fx), /"verdict":"rework"/);
 });
+
+const fleetAccept = { disposition: 'accept', blockers: [], advisories: [], harness: healthyHarness() };
+for (const [label, receipt] of [
+  ['string blockers', { ...fleetAccept, blockers: 'an auth finding' }],
+  ['object blockers', { ...fleetAccept, blockers: { summary: 'x' } }],
+  ['missing blockers', { ...fleetAccept, blockers: undefined }],
+  ['missing advisories', { ...fleetAccept, advisories: undefined }],
+  ['conflicting verdicts', { ...x22Approval, disposition: 'revise' }],
+  ['hybrid non-array blockers', { ...x22Approval, disposition: 'accept', blockers: 'x' }],
+  ['hybrid approval with blockers', { ...x22Approval, disposition: 'accept', blockers: ['x'] }],
+  ['canonical approval with fleet blockers', { ...x22Approval, blockers: ['x'] }],
+  ['empty finding', { ...fleetAccept, disposition: 'revise', blockers: [{}] }],
+]) {
+  test(`review flow fix: refuses malformed fleet submission (${label})`, async () => {
+    const fx = await reviewFlowFixture([1]);
+    const phaseA = fx.record();
+    const head = git(fx.WT, 'rev-parse', 'HEAD');
+    const out = fx.phaseB(fx.result, phaseA, { 1: receipt });
+    assert.deepEqual(out.recorded, [], 'malformed submission must not record the task');
+    assert.match(x22Events(fx), /malformed review record:/);
+    assert.doesNotMatch(x22Events(fx), /"verdict":"approve"/);
+    assert.equal(readState(fx.statePath).tasks[0].status, 'pending');
+    assert.equal(git(fx.WT, 'rev-parse', 'HEAD'), head);
+  });
+}
+
+test('review flow fix: fleet finding text survives Phase B and the next retry brief', async () => {
+  const fx = await reviewFlowFixture([1]);
+  const blockers = [
+    { summary: 'summary one', finding: 'finding one', path_line: 'lib/one.mjs:25-27', requirement: 'R2 requirement',
+      failure: 'failure one', severity: 'high', label: 'DEMONSTRATED', evidence: 'evidence one' },
+    { path_line: 'lib/two.mjs:8', failure: 'failure two', severity: 'high', evidence: 'evidence two' },
+  ];
+  const advisories = [{ finding: 'advisory one', file: 'lib/a.mjs', line: 17, severity: 'low', proof: 'proof one' }, 'an advisory string'];
+  const out = fx.phaseB(fx.result, fx.record(), { 1: { ...fleetAccept, disposition: 'revise', blockers, advisories } });
+  const { review } = x22Events(fx).trim().split('\n').map(JSON.parse)
+    .find((event) => event.type === 'task_adversary_review').data;
+  for (const [i, finding] of review.blocking_findings.entries()) {
+    const { severity, label, evidence, ...text } = blockers[i];
+    for (const fragment of [...Object.values(text), evidence]) {
+      assert.ok(finding.summary.includes(fragment), `stored blocker ${i + 1} is missing ${fragment}`);
+    }
+    assert.equal(finding.proof, evidence);
+  }
+  assert.equal(review.blocking_findings.length, 2);
+  const [advisory, string] = review.findings;
+  assert.deepEqual([advisory.file, advisory.line, advisory.severity], ['lib/a.mjs', 17, 'low']);
+  for (const fragment of ['advisory one', 'lib/a.mjs:17', 'proof one']) assert.ok(advisory.summary.includes(fragment), fragment);
+  assert.equal(string.summary, 'an advisory string');
+  assert.equal(out.op, 'rework_blocked_tasks');
+  assert.deepEqual(out.blocking_reviews[0].findings, [...review.blocking_findings, ...review.findings]);
+  write(fx.WT, 'src/1.txt', 'fixed candidate\n');
+  const retry = await fx.retry([1]);
+  assert.deepEqual(fx.record(retry).pending_reviews[0].prior_blocking_findings, review.blocking_findings);
+});
