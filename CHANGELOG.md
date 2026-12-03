@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Completed `rework` and `reject` task reviews lead to `rework_blocked_tasks` in ordinary recording. If a review did not complete, `mp` records any eligible approvals and asks instead of redispatching implementation. A defect that persists after an attempted fix is surfaced with the attempted fix rather than silently starting another rework.
 - Recording still asks when a dependency prevents partial recording, when a task submitted as done returns unchanged after a previously recorded block, or when the block is committed recovery. A fresh block does not trigger the unchanged-artifact ask, and waived or blocked tasks do not prevent a dependent wave from recording its remaining approvals together.
 - In a review-enabled wave, a task is recorded done only on a resolved approval. Re-driving a stored result whose review did not complete now leaves that task pending and asks instead of recording it.
-- Newly submitted task reviews use one contract. An approval that still carries blocking findings, or a rework with none, is refused and the task stays unrecorded. Fleet receipts must carry both findings arrays, and mixed-vocabulary receipts cannot disagree or approve with blockers. Fleet finding text, locations and evidence survive recording and retry. Reviews already stored by an earlier release read as they did before.
+- Newly submitted task reviews use one contract. An approval that still carries blocking findings, or a rework with none, is refused and the task stays unrecorded. A receipt without `final_verdict` is malformed, as before. Reviews already stored by an earlier release read as they did before.
 
 ## [10.2.9] — 2026-11-30
 

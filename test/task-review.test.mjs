@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it, after } from 'node:test';
 import {
+  canonicalizeSubmittedReview,
   projectReviewRecord,
   readEligibleTaskReviewEvent,
   reviewCompletedTasks,
@@ -282,22 +283,37 @@ it('review contract: a stored rework with no findings still reads as rework', ()
     summary: 'stored rework', harness: healthy }).verdict, 'rework');
 });
 
-it('review contract: a fleet receipt maps onto the canonical record and an unknown disposition is malformed', async () => {
-  const dir = mkdtempTracked(path.join(os.tmpdir(), 'mp-task-review-fleet-'));
-  const statePath = path.join(dir, 'state.yml');
-  fs.writeFileSync(statePath, 'schema_version: 9.0.0\n');
-  const item = (id, sha) => ({ task_id: id, digest: { task_id: id, status: 'done' }, review_input: reviewInput(sha) });
-  const out = await reviewCompletedTasks({
-    statePath, runId: 'run-1', wave: 2, baseSha: 'base', now: 1000,
-    items: [item(1, 'd'.repeat(64)), item(2, 'e'.repeat(64))],
-    callReview: async (args) => args.job_id.includes('-t1-')
-      ? { disposition: 'accept', blockers: [], advisories: [{ summary: 'naming' }], summary: 'accepted', harness: healthy }
-      : { disposition: 'pass', blockers: [], advisories: [], summary: 'no', harness: healthy },
-  });
-  assert.equal(out[0].review.verdict, 'approve');
-  assert.equal(out[0].review.findings[0].summary, 'naming');
-  assert.deepEqual(out[0].review.blocking_findings, []);
-  assert.equal(out[1].review.verdict, 'error');
-  assert.match(out[1].review.summary, /unknown disposition/);
-  assert.equal(taskReviewBlocksWave(out[1].review), true);
+it('review flow rescope: only the two contradictory canonical submissions change the projection', () => {
+  const finding = { summary: 'explain the defect' };
+  const fields = {
+    final_verdict: [undefined, 'approve', 'rework', 'reject', 'error', 'bogus'],
+    blocking_findings: [undefined, [], [finding], 'a blocker', finding],
+    findings: [undefined, [], [finding], 'a finding'],
+    disposition: [undefined, 'accept', 'revise', 'reject', 'inconclusive', 'bogus'],
+    blockers: [undefined, [], [finding], 'a fleet blocker'],
+    advisories: [undefined, [], [finding]],
+  };
+  const receipts = Object.entries(fields).reduce((grid, [key, values]) =>
+    grid.flatMap((r) => values.map((value) => value === undefined ? r : { ...r, [key]: value })), [{ harness: healthy }]);
+  assert.equal(receipts.length, 8640);
+  let approved = false;
+  let reworkWithFinding = false;
+  for (const r of receipts) {
+    const example = JSON.stringify(r);
+    const before = projectReviewRecord(r);
+    const submitted = canonicalizeSubmittedReview(Object.freeze(r));
+    const after = projectReviewRecord(submitted);
+    const count = Array.isArray(r.blocking_findings) ? r.blocking_findings.length : null;
+    if ((r.final_verdict === 'approve' && count > 0) || (r.final_verdict === 'rework' && count === 0)) {
+      assert.equal(after.verdict, 'error', example);
+      assert.equal(taskReviewBlocksWave(after), true, example);
+    } else {
+      assert.deepEqual(after, before, example);
+      assert.equal(submitted, r, example);
+    }
+    approved ||= !taskReviewBlocksWave(after);
+    reworkWithFinding ||= after.verdict === 'rework' && after.blocking_findings[0]?.summary === finding.summary;
+  }
+  assert.ok(approved, 'the grid must allow a healthy approval');
+  assert.ok(reworkWithFinding, 'the grid must preserve a rework finding');
 });

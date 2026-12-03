@@ -40,12 +40,9 @@ every `done` task:
 4. Project the harness review record into the compact canonical shape:
    `verdict ∈ { approve, rework, reject, error }` plus findings and harness metadata.
    On a newly submitted receipt, `approve` with blocking findings and `rework` with
-   none are malformed and block; `reject` with none stays valid. The fleet shape
-   (`disposition`, `blockers[]`, `advisories[]`) maps `accept`/`revise`/`reject`/`inconclusive`
-   to `approve`/`rework`/`reject`/`error`. Both fleet finding arrays must be present. Unknown or
-   conflicting verdicts, approvals with blockers, and fleet entries with no finding text are
-   malformed. Finding text, locations, and evidence are preserved. Stored reviews are read as
-   they were before.
+   none are malformed and block; `reject` with none stays valid. The fleet reviewer shape
+   (`disposition`, `blockers[]`, `advisories[]`) is not accepted at this boundary: a receipt
+   without `final_verdict` is malformed. Stored reviews are read as they were before.
 5. Persist before `recordWaveResult`.
 
 Wave-completion mapping (`recordWaveResult`):

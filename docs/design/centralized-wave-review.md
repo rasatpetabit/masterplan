@@ -14,6 +14,9 @@ receipt for the same hash could not approve it; and refusing a contradictory rec
 inside the stored-event reader would change how events from an earlier release are
 read.
 
+Accepting the fleet reviewer receipt shape is also deferred. Trigger: a producer
+sends that shape to `mp`.
+
 ## Purpose
 
 Masterplan currently owns a second adversarial review implementation inside `lib/dispatch-wave.mjs`: it captures diffs, segments large payloads, invokes `agent-dispatch review`, maps verdicts into a masterplan-only vocabulary, formats findings, and manages partial-review failure. Agent-dispatch now owns the canonical review module and structured findings contract. Masterplan should become a caller and durable recorder of that module rather than maintain a parallel implementation.
