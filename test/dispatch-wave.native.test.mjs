@@ -4229,3 +4229,60 @@ test('holdable review: recorder op matrix distinguishes a selected blocking rece
   for (const [i, counts] of byEvent.entries()) t.diagnostic(`${events[i]}: ${JSON.stringify(counts)}`);
   assert.deepEqual(failures.sort(), []);
 });
+
+function setPartialRefusalPlan(fx, kind) {
+  const file = path.join(fx.bundleDir, 'plan.index.json');
+  const plan = JSON.parse(fs.readFileSync(file, 'utf8'));
+  if (kind === 'same-wave dependencies') {
+    plan.tasks[1].deps = [1];
+  } else {
+    // Same changed file with relative and absolute spellings; the frozen wave
+    // allow-set already contains it, and both tasks stay in their frozen repo.
+    const state = readState(fx.statePath);
+    const shared = path.join(fx.WT, 'src/1.txt');
+    state.tasks[1].files.push(shared);
+    plan.tasks[1].files.push(shared);
+    writeState(fx.statePath, state);
+  }
+  fs.writeFileSync(file, JSON.stringify(plan));
+}
+
+function partialRecordingSnapshot(fx) {
+  const events = path.join(fx.bundleDir, 'events.jsonl');
+  return { events: fs.existsSync(events) ? fs.readFileSync(events) : null, state: fs.readFileSync(fx.statePath),
+    repositories: [fx.MAIN, fx.WT].map((repo) => ({ head: git(repo, 'rev-parse', 'HEAD'),
+      status: execFileSync('git', ['-C', repo, '--no-optional-locks', 'status', '--porcelain']) })) };
+}
+
+for (const refusal of ['same-wave dependencies', 'is shared by accepted and review-blocked tasks']) {
+  test(`partial recording: command preserves bytes and Git on refusal for ${refusal}`, async () => {
+    const fx = await reviewFlowFixture([1, 2]);
+    setPartialRefusalPlan(fx, refusal);
+    const phaseA = fx.record();
+    const before = partialRecordingSnapshot(fx);
+    const out = fx.phaseB(fx.result, phaseA, { 1: fx.block(1), 2: x22Approval });
+    assert.equal(out.outcome, 'partial-recording-refused');
+    assert.match(out.reason, new RegExp(refusal));
+    assert.deepEqual(partialRecordingSnapshot(fx), before);
+  });
+}
+
+test('partial recording: non-transactional review ingestion appends before the dependency refusal', async () => {
+  const fx = await reviewFlowFixture([1, 2]);
+  setPartialRefusalPlan(fx, 'same-wave dependencies');
+  const phaseA = fx.record();
+  const before = partialRecordingSnapshot(fx);
+  const providedReviews = Object.fromEntries(phaseA.pending_reviews.map(({ task_id, diff_sha }) =>
+    [task_id, { ...(task_id === 1 ? fx.block(1) : x22Approval), diff_sha }]));
+  const result = await reviewNativeResult({ statePath: fx.statePath, result: fx.result, providedReviews });
+  const afterIngestion = partialRecordingSnapshot(fx);
+  const newEvents = afterIngestion.events.subarray(before.events?.length ?? 0).toString().trim().split('\n').map(JSON.parse);
+  assert.deepEqual(newEvents.map(({ type, data }) => [type, data.task, data.review.verdict]),
+    [['task_adversary_review', 1, 'rework'], ['task_adversary_review', 2, 'approve']]);
+  assert.deepEqual(afterIngestion.state, before.state);
+  assert.deepEqual(afterIngestion.repositories.map(({ head }) => head), before.repositories.map(({ head }) => head));
+  const out = recordWaveResult({ statePath: fx.statePath, result });
+  assert.equal(out.outcome, 'partial-recording-refused');
+  assert.match(out.reason, /same-wave dependencies/);
+  assert.deepEqual(partialRecordingSnapshot(fx), afterIngestion);
+});
