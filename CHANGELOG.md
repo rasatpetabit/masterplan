@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Native task review descriptors provide the exact diff as a temporary file. Ordinary review attempts identify a previously issued hash for receipt reuse and carry recorded blockers into retry briefs.
+
 ## [10.2.9] — 2026-11-30
 
 Fixes recording a passing finish verification on a branch whose diff is larger than 1 MiB.

@@ -3191,3 +3191,66 @@ test('cross-attempt: three attempts select newest dispatch membership, never an 
   third.tasks.push({ task_id: 1 });
   assert.throws(() => resolveTaskReviewAttempt(third, 1, slot), /no identifiable entry/);
 });
+
+async function reviewFlowFixture(ids = [1, 2, 3]) {
+  const tasks = ids.map((id) => ({ id, status: 'pending', wave: 1, files: [`src/${id}.txt`] }));
+  const fx = makeNativeFixture({ extra: { tasks, concurrency: { owner_lock: 'off' } } });
+  write(fx.bundleDir, 'plan.index.json', JSON.stringify({ tasks: tasks.map((t) => planEntry(t.id, t.wave, t.files)) }));
+  launchNative(fx);
+  fx.dispatch = () => dispatchWaveViaFabric({ statePath: fx.statePath, self: fx.self, now: 2500, policy: dispatchFixture });
+  assert.equal((await fx.dispatch()).outcome, 'native-spawn-plan');
+  for (const id of ids) write(fx.WT, `src/${id}.txt`, `candidate ${id}\n`);
+  fx.result = { wave: 1, tasks: ids.map((id) => ({ task_id: id, digest: workerDigest(id) })) };
+  fx.record = (result = fx.result, reviews, args) => crossAttemptRecord(fx, result, reviews, args);
+  fx.phaseB = (result, phaseA, records) => fx.record(result, Object.fromEntries(
+    phaseA.pending_reviews.map(({ task_id, diff_sha }) => [task_id, { ...records[task_id], diff_sha }]),
+  ));
+  fx.block = (id) => ({ ...rejectRecord, final_verdict: 'rework', blocking_findings: [{ summary: `fix task ${id}`, proof: `proof ${id}` }] });
+  fx.mixed = () => fx.phaseB(fx.result, fx.record(), { 1: x22Approval, 2: fx.block(2), 3: fx.block(3) });
+  fx.retry = async (ids) => {
+    const launch = await fx.dispatch();
+    assert.equal(launch.outcome, 'native-spawn-plan');
+    assert.deepEqual(launch.record.tasks.map((t) => t.task_id), ids);
+    return { wave: 1, tasks: fx.result.tasks.filter((t) => ids.includes(t.task_id)) };
+  };
+  return fx;
+}
+
+// Design v2, descriptor artifact file.
+test('review flow: Phase A supplies exact external artifact bytes and replaces the file on change', async () => {
+  const fx = await reviewFlowFixture([1]);
+  const first = fx.record().pending_reviews[0];
+  assert.equal(typeof first.artifact_file, 'string', 'descriptor must name the artifact file');
+  assert.ok(path.isAbsolute(first.artifact_file));
+  for (const dir of [fx.bundleDir, fx.WT]) assert.match(path.relative(dir, first.artifact_file), /^\.\.\//);
+  const bytes = fs.readFileSync(first.artifact_file);
+  assert.equal(createHash('sha256').update(bytes).digest('hex'), first.diff_sha);
+  assert.deepEqual(bytes, Buffer.from(captureFullWorkingDiff(fx.WT, undefined, first.base)));
+  write(fx.WT, 'src/1.txt', 'changed candidate\n');
+  const second = fx.record().pending_reviews[0];
+  assert.notEqual(second.diff_sha, first.diff_sha);
+  assert.notEqual(second.artifact_file, first.artifact_file);
+  assert.equal(createHash('sha256').update(fs.readFileSync(second.artifact_file)).digest('hex'), second.diff_sha);
+});
+
+test('review flow: Phase A marks only the hash first issued in the attempt', async () => {
+  const fx = await reviewFlowFixture([1]);
+  const first = fx.record().pending_reviews[0];
+  assert.equal(first.already_issued, false);
+  const again = fx.record().pending_reviews[0];
+  assert.equal(again.diff_sha, first.diff_sha);
+  assert.equal(again.already_issued, true);
+  write(fx.WT, 'src/1.txt', 'changed candidate\n');
+  assert.equal(fx.record().pending_reviews[0].already_issued, false);
+});
+
+test('review flow: retry issues only blocked tasks with their earlier blocking findings', async () => {
+  const fx = await reviewFlowFixture();
+  fx.mixed();
+  for (const id of [2, 3]) write(fx.WT, `src/${id}.txt`, `fixed ${id}\n`);
+  const retry = await fx.retry([2, 3]);
+  const jobs = fx.record(retry).pending_reviews;
+  assert.deepEqual(jobs.map((job) => job.task_id), [2, 3]);
+  assert.deepEqual(jobs.map((job) => job.prior_blocking_findings), [fx.block(2).blocking_findings, fx.block(3).blocking_findings]);
+  assert.deepEqual(jobs.map((job) => job.already_issued), [false, false]);
+});

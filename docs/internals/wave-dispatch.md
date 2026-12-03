@@ -254,8 +254,13 @@ Masterplan does **not** own the review engine. When review is on, for every `don
 2. Hashes the exact payload (`sha256(diff bytes)`). Both phases and recording authorization use
    the same capture; authorization rechecks the live bytes, not a prior snapshot.
 3. The **native review seam** returns `{op:'run_native_reviews', pending_reviews:[...]}` in
-   `mp record-result` phase A. Use each descriptor's `repo`, `base` and `diff_sha` to bind the
-   artifact sent to the native reviewer; never substitute a diff against moving `HEAD`.
+   `mp record-result` phase A. `artifact_file` holds the exact bytes for `diff_sha` in private
+   temporary storage outside the repositories. A changed hash gets a new path; Phase A never
+   overwrites bytes at an issued path. Once no reviewer needs the files, the caller can remove
+   them. For an ordinary attempt, `already_issued` means this hash matches the first issued
+   hash for this task in this attempt: use a receipt already held for it. A reworked task can
+   carry `prior_blocking_findings` from its earlier recorded attempt; brief the reviewer on
+   the resolution of each finding.
    Phase B re-calls `mp record-result` with `--reviews-file=<task_id → review record JSON>`.
    Carry the `diff_sha` of the artifact actually reviewed into each record. Hosts that omit it
    remain compatible with the first hash issued for that task in the attempt; a later Phase A

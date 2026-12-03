@@ -130,8 +130,10 @@ A missing or errored digest synthesises a `failed` record — the task is never 
 **Review (config-gated):** for each `done` task, masterplan captures the full edit-locus working
 diff, binds it with `payload_sha = sha256(diff)`, and either reuses a completed `run+task+sha`
 event or runs the native review seam (`run_native_reviews` — adversary-class descriptors the
-orchestrator executes harness-natively, ingested via `--reviews-file`). The harness review record
-is projected by `lib/task-review.mjs` into the **canonical** shape:
+orchestrator executes harness-natively with the exact bytes in `artifact_file`, ingested via
+`--reviews-file`). For an ordinary attempt, `already_issued` identifies the original issued hash
+for receipt reuse; `prior_blocking_findings` supplies earlier recorded findings on reworked tasks.
+The harness review record is projected by `lib/task-review.mjs` into the **canonical** shape:
 
 ```json
 {

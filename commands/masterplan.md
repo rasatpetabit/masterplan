@@ -149,10 +149,14 @@ considering any reset or redispatch; `mp record-result --reconcile` runs the sam
 1. **Record.** Write the engine's whole `<result>` JSON to a scratch file OUTSIDE the bundle dir
    (e.g. `/tmp/mp-result-<slug>.json` — a bundle-dir scratch would be swept into the state commit),
    then `mp record-result --state=<path> --result-file=<that file>`. On the native path,
-   phase A emits `run_native_reviews` descriptors without marking tasks done. Review the full
-   artifact for each descriptor's `repo` against its frozen `base`, and verify it matches the
-   descriptor's `diff_sha`; never recapture against moving `HEAD`. In phase B, pass the review
-   records via `--reviews-file`, carrying the SHA of the bytes actually reviewed as `diff_sha`.
+   phase A emits `run_native_reviews` descriptors without marking tasks done. Give the reviewer
+   `artifact_file`, the full `repo` diff against the frozen `base`; verify its bytes match `diff_sha`.
+   Never recapture the diff. If `already_issued` is true and you hold a receipt for that task,
+   episode and hash, submit it instead of dispatching again. For `prior_blocking_findings`, say
+   what was done about each finding (fixed and how, or why it is not a defect); the reviewer checks
+   those findings, the changed lines and what they touch. In phase B, pass the review records via
+   `--reviews-file`, carrying the SHA of the bytes actually reviewed as `diff_sha`. The caller can
+   remove these private scratch files once no reviewer needs them, including superseded files.
    The recorder authorizes the batch before appending review events or marking tasks done.
 
    **Committed-recovery mode** (`--recovery-repo=<path> --recovery-head=<full-40-hex-oid>`, both

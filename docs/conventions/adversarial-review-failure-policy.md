@@ -65,8 +65,10 @@ The `mp record-result` seam is two-phase, harness-native:
 - **Phase A** — `mp record-result --result-file=...` without reviews runs `reviewNativeResult`,
   which freezes each done task's `review_input` (edit-locus diff + sha), and returns
   `{op:'run_native_reviews', pending_reviews:[...]}` — one adversary-class descriptor per
-  unreviewed task (breaker role, frontier lane; adversarial panel for cross-vendor coverage). At
-  this point **nothing is recorded yet**.
+  unreviewed task (breaker role, adversarial panel for cross-vendor coverage). `artifact_file`
+  contains the exact bytes for `diff_sha`. For ordinary attempts, `already_issued` identifies
+  the first issued hash, and `prior_blocking_findings` supplies earlier recorded blockers.
+  At this point **no result is recorded yet**.
 - **Phase B** — the orchestrator runs those descriptors with its harness-native subagent API and
   re-calls `mp record-result --result-file=... --reviews-file=<task_id → review record JSON>`.
   The provided review records ingest through the same centralized projection
