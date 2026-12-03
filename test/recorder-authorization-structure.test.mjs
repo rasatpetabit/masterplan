@@ -75,8 +75,8 @@ test('recorder mutating entry inventory passes through final authorizeRecording 
         const record = source.indexOf('export function recordWaveResult(');
         const end = source.indexOf('export function promoteAmendment(');
         let gate = source.slice(start, record)
-          .replaceAll('  return { recovery, recoverySelector, reconciledReviews, episodeRecord };',
-            '  globalThis.__recorderGateCount = (globalThis.__recorderGateCount ?? 0) + 1; return { recovery, recoverySelector, reconciledReviews, episodeRecord };');
+          .replaceAll('  return { recovery, recoverySelector, reconciledReviews, episodeRecord, reviewEnabled };',
+            '  globalThis.__recorderGateCount = (globalThis.__recorderGateCount ?? 0) + 1; return { recovery, recoverySelector, reconciledReviews, episodeRecord, reviewEnabled };');
         let body = source.slice(record, end);
         body = 'let gateStart;\\n' +
           'const beforeWrite = (kind) => { if ((globalThis.__recorderGateCount ?? 0) - gateStart < 2) throw new Error("STRUCTURAL UNAUTHORIZED WRITE: " + kind); fs.appendFileSync(process.env.RECORDER_WRITE_LOG, kind + "\\\\n"); };\\n' +

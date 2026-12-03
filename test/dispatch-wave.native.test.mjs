@@ -3558,6 +3558,91 @@ function assertUnusableReviewAsk(out, withoutReview, withFindings = []) {
   assert.deepEqual(out.blocking_reviews.filter(({ usable }) => usable === true).map(({ id }) => id), withFindings);
 }
 
+function storeReviewFlowResult(fx) {
+  const record = readWaveDispatchRecord(fx.bundleDir, 1);
+  assert.equal(record.review_context.enabled, true);
+  writeWaveDispatchRecord(fx.bundleDir, 1, { ...record, status: 'dispatched', result: fx.result });
+}
+
+for (const [kind, receipt, diagnostic] of [
+  ['failed call', null, /review call failed/],
+  ['malformed receipt', { ...x22Approval, findings: 'not an array' }, /malformed review record: findings must be an array/],
+  ['reviewer unavailable', { ...x22Approval, reviewer_identity: {} }, /reviewer identity unresolved/],
+]) {
+  test(`review flow rescope: legacy re-drive asks after ${kind}`, async () => {
+    const fx = await reviewFlowFixture([1]);
+    const [{ diff_sha }] = fx.record().pending_reviews;
+    await reviewNativeResult({ statePath: fx.statePath, result: fx.result,
+      providedReviews: receipt ? { 1: { ...receipt, diff_sha } } : {} });
+    const events = x22Events(fx).trim().split('\n').map(JSON.parse).filter(({ data }) => data?.sha === diff_sha);
+    assert.deepEqual(events.map(({ type }) => type), ['task_adversary_review_skipped']);
+    assert.match(events[0].data.review.summary, diagnostic);
+    storeReviewFlowResult(fx);
+    const taskIndex = () => git(fx.WT, 'ls-files', '--stage', '--', 'src/1.txt');
+    const before = { head: git(fx.WT, 'rev-parse', 'HEAD'), index: taskIndex() };
+
+    const out = await fx.dispatch();
+    assert.equal(out.redrove_record, true);
+    assert.equal(readState(fx.statePath).tasks[0].status, 'pending');
+    assert.deepEqual(out.record_result.recorded, []);
+    assert.deepEqual({ head: git(fx.WT, 'rev-parse', 'HEAD'), index: taskIndex() }, before);
+    assertUnusableReviewAsk(out.record_result, [1]);
+  });
+}
+
+test('review flow rescope: legacy re-drive records a durable approval', async () => {
+  const fx = await reviewFlowFixture([1]);
+  const [{ diff_sha }] = fx.record().pending_reviews;
+  await reviewNativeResult({ statePath: fx.statePath, result: fx.result,
+    providedReviews: { 1: { ...x22Approval, diff_sha } } });
+  const events = x22Events(fx).trim().split('\n').map(JSON.parse).filter(({ data }) => data?.sha === diff_sha);
+  assert.deepEqual(events.map(({ type, data }) => [type, data.review.verdict]), [['task_adversary_review', 'approve']]);
+  storeReviewFlowResult(fx);
+
+  const out = await fx.dispatch();
+  assert.equal(out.redrove_record, true);
+  assert.deepEqual(out.record_result.recorded, [1]);
+  assert.equal(readState(fx.statePath).tasks[0].status, 'done');
+  assert.equal(git(fx.WT, 'show', 'HEAD:src/1.txt'), 'candidate 1');
+});
+
+test('review flow rescope: legacy review_input without a resolved review refuses without writes', async () => {
+  const fx = await reviewFlowFixture([1]);
+  const phaseA = await reviewNativeResult({ statePath: fx.statePath, result: fx.result, policy: dispatchFixture });
+  assert.ok(phaseA.tasks[0].review_input);
+  assert.equal(phaseA.tasks[0].review, undefined);
+  assert.equal(phaseA.tasks[0].digest.review, undefined);
+  assert.doesNotMatch(x22Events(fx), /task_adversary_review/);
+  const before = reviewFlowSnapshot(fx);
+
+  assert.throws(() => recordWaveResult({ statePath: fx.statePath, result: { ...fx.result, tasks: phaseA.tasks } }),
+    /artifact episode evidence mismatch; fresh review required/);
+  assert.deepEqual(reviewFlowSnapshot(fx), before);
+});
+
+test('review flow rescope: schema-backed re-drive without embedded reviews refuses without writes', async () => {
+  const fx = await reviewFlowFixture([1]);
+  const { captureSchema, registerSchemaSnapshotModule } = await import('../lib/interview.mjs');
+  const { captureSchemaSnapshot, computeSkillIdentity } = await import('../lib/schema-snapshot.mjs');
+  const { repairFormatPin } = await import('../lib/bundle.mjs');
+  const skillRoot = path.join(fx.tmp, 'skill');
+  write(skillRoot, 'SKILL.md', '# Fixture design-intent\n');
+  write(skillRoot, 'manifest.json', JSON.stringify({
+    manifest_version: 1, skill: 'fixture-intent', host_contract_version: 1, schema_format_version: 1,
+    identity: { algorithm: 'sha256', closed_file_set: ['SKILL.md', 'manifest.json', 'schema.json'] },
+  }));
+  write(skillRoot, 'schema.json', JSON.stringify({ version: 1 }));
+  registerSchemaSnapshotModule({ captureSchemaSnapshot, computeSkillIdentity });
+  captureSchema({ statePath: fx.statePath, skillRoot });
+  repairFormatPin(fx.statePath);
+  storeReviewFlowResult(fx);
+  const before = reviewFlowSnapshot(fx);
+
+  // Re-drive does not supply a skill root to the recorder; it must not fall back to legacy.
+  await assert.rejects(fx.dispatch, /cannot establish current intent evidence.*skill_absent/);
+  assert.deepEqual(reviewFlowSnapshot(fx), before);
+});
+
 for (const kind of ['failed call', 'mixed findings and error', 'incomplete approve', 'unavailable rework']) {
   test(`review flow fix: asks after a batch with ${kind}`, async () => {
     const mixed = kind === 'mixed findings and error';
