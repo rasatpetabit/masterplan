@@ -275,16 +275,29 @@ Masterplan does **not** own the review engine. When review is on, for every `don
 5. Before submitting the batch, retry a call that returned no usable receipt under the host's
    rules. Retry only that review call, not implementation or the reviews already held. Submit an
    `error` receipt only if a usable review cannot be obtained; it stops the run. Submit the whole
-   batch before editing, including blockers. If every blocking review is a usable, completed
-   `rework` or `reject`, the recorder (or `continue` completing an interrupted recording) returns
-   `rework_blocked_tasks`; `continue` redispatches unfinished tasks without resetting their files.
-   Disjoint approved siblings keep their commits and review evidence. The recorder refuses partial
-   recording without writes if any task in the wave depends on another task in it, or if a changed
-   file belongs to accepted and blocked tasks. A status of `blocked` or `waived` is not unfinished
-   for the dependency check. A review that did not complete, refused partial recording, committed
-   recovery, or a standing blocker on unchanged bytes returns `ask:'blocking-reviews'`. Only tasks
-   submitted as done are checked for a standing blocker, and a completed wave recording must have
-   named the eligible review in its audit; an event appended by the current batch does not count.
+   batch before editing, including blockers. The recorder returns `rework_blocked_tasks` only
+   when every blocking review is a completed `rework` or `reject` from an available reviewer with
+   complete coverage and a receipt named in the recording's audit. `continue` redispatches
+   unfinished tasks without resetting their files. Disjoint approved siblings keep their commits
+   and review evidence. The recorder refuses partial recording without writes if any task in the
+   wave depends on another task in it, or if a changed file belongs to accepted and blocked tasks.
+   A status of `blocked` or `waived` is not unfinished for the dependency check. Without
+   `onReviewEvents`, a fresh ordinary Phase B batch appends review events before the recorder decides
+   (a standing block holds those events back, and a reused durable review appends nothing), so the
+   recorder's “nothing was written” covers only its own writes. The command flow passes
+   `onReviewEvents` and writes nothing on a partial-recording refusal.
+
+   A block without a usable review, with incomplete coverage, or without a recorded receipt returns
+   `ask:'blocking-reviews'`, as do refused partial recording, committed-recovery rework, and a
+   standing block on unchanged bytes. In a wave without review, every blocking review lacks a
+   receipt. A re-driven stored result follows the same rule and can select a durable receipt when
+   review is enabled. The sequencer honours the ask immediately or when `mp continue` replays it.
+   When any entry in an ordinary ask fails the applicable checks, every entry is labelled:
+   `usable: false` means the reason names a missing requirement; `usable: true` means blocked by
+   findings. The standing block already has a receipt; fresh reviews shown by the native
+   standing-block response are labelled by verdict, reviewer availability and coverage alone.
+   Only tasks submitted as done are checked for a standing blocker, and a prior completed wave
+   recording must have named the eligible review in its audit; a current-batch event does not count.
 
 All chunking, retries, reconciliation, findings extraction, and verdict semantics live in the
 harness-native review engine (`/srv/workflows/policy/dispatch.md`, fed by model-free C1 intent from

@@ -77,6 +77,11 @@ values of the test `review flow invariant: a task is recorded done only on an
 approving review` (`test/dispatch-wave.native.test.mjs`), labelled `object, does
 not approve`. Today each is recorded done in 10 of its 30 cases.
 
+A blocking review embedded without a review event is recorded as a block and produces
+an operator ask, as the operator was asked under v10.2.9. The block does not stand on
+unchanged bytes: without a recorded receipt, the standing-block check cannot find it,
+and an unchanged resubmission can receive a review descriptor again.
+
 **Options, none taken yet:** validate an embedded review the way a submitted
 receipt is validated; count an embedded approval only when a review event for the
 same bytes backs it (durable, or deferred into the same recording); require a

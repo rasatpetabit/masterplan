@@ -106,8 +106,8 @@ dispatch, every `AskUserQuestion`, and ALL network ops (`git push`, `gh`, the na
    | op | do |
    |---|---|
    | `dispatch_fabric` | The ONLY execute-wave path (L2 Workflow / foreground fork deleted). `cd "<op.cwd>"` FIRST (§2e¶3). Run `mp dispatch-wave --state=<path>` (add `--reviews-file=<task-sizing.json>` to size per-task review before first launch as documented in [Harness-Native Per-Task Review](../docs/internals/wave-dispatch.md#harness-native-per-task-review-caller--recorder-only); ONE deterministic command — dispatch AND record complete inside it; pass `--codex-suppressed` when §0 host-detect reported a Codex host — prepare inputs frozen into the record's `routing_inputs`; Guard-D ownership acquired inside the command). It re-derives routed tasks via `prepareWave`, preserves `bounded-edit` task defaults, and returns a NATIVE SPAWN PLAN — model-free intent descriptors (phase, agent, and when configured use case/stakes/constraints). Pi executes these through its governed parallel subagent boundary; Claude Code uses named agents with host-native selection and no model override; Codex executes foreground-sequentially without recursive spawning. The wave-dispatch record persists status `pending` BEFORE launch (two-phase launch marker: wave token on every child label+prompt; `probeWaveToken` recovery matches the harness job list before any re-dispatch). When `state.review.adversary` is on, after implement + local verify it captures each done task's full edit-locus diff and freezes `review_context` into the record; `mp record-result` then runs the two-phase native review seam (`run_native_reviews`) — masterplan is caller/recorder only, no local review engine. Then the SAME `record-result` transaction — digests carry the native dispatch provenance and canonical review projections. Idempotent on the wave-dispatch record `(run_id, wave, 'dispatch_fabric')` persisted BEFORE launch. Act on the embedded record outcome per §2a step 2. NO promote — there is no background Workflow; a crash re-emits this op on the next `continue`. |
-   | `rework_blocked_tasks` | An interrupted recording finished. Handle the returned wave rework in §2a step 2; do not advance the wave. |
-   | `ask` `ask:'blocking-reviews'` | Surface the reason and findings via §2a step 2, including when a review did not complete; do not retry blindly or advance. |
+   | `rework_blocked_tasks` | An interrupted recording finished. Every blocking review was a completed `rework` or `reject` with complete coverage and a recorded receipt. Handle rework in §2a step 2; do not advance the wave. |
+   | `ask` `ask:'blocking-reviews'` | Honour the ask whether returned by the recorder or replayed by `mp continue`. Surface the reason and findings via §2a step 2, including incomplete coverage or a missing recorded receipt; do not retry blindly or advance. |
    | `dispatch_plan` | Planning fan-out (READ-ONLY). Run `mp dispatch-plan` (or the continue-emitted planning op) to send subsystem-planner work items with phase `plan` through the governed host boundary with enumerated accessible roots; stage fragments then merge/validate/review as today. |
    | `stop` `reason:'wait'` | A live fabric wave owns the work. Report it and close — completion re-invokes the controller. |
       | `ask` `ask:'gate'` | Re-render the durable gate's `AskUserQuestion` (CD-9). **Finalization gates** (`verification_failed` / `no_verification_command` / `docs_normalize` / `branch_finish`): re-render via `mp finish-step --state=<path>` — its `ask:'gate'` op carries the full payload (incl. the rehydrated codex digest for `branch_finish`) — and act per the **§2c** answer flags (the clear-gate + bundle commit run inside the subcommand). Other gates: named option → act, `mp clear-gate`, `git -C "<MAIN>"` commit the bundle, re-enter the loop. Free-text / no clear answer → keep the gate, respond, close. NEVER auto-proceed regardless of autonomy (the durable marker outranks a native AUQ that can't survive compaction). |
@@ -151,9 +151,12 @@ considering any reset or redispatch; `mp record-result --reconcile` runs the sam
 1. **Record.** Write the engine's whole `<result>` JSON to a scratch file OUTSIDE the bundle dir
    (e.g. `/tmp/mp-result-<slug>.json` — a bundle-dir scratch would be swept into the state commit),
    then `mp record-result --state=<path> --result-file=<that file>`. On the native path,
-   phase A emits `run_native_reviews` descriptors without marking tasks done. Give the reviewer
-   `artifact_file`, the full `repo` diff against the frozen `base`; verify its bytes match `diff_sha`.
-   Never recapture the diff. If `already_issued` is true and you hold a receipt for that task,
+   phase A emits `run_native_reviews` descriptors without marking tasks done. Give the reviewer the
+   artifact: the inline diff text or the file named `artifact_file`, the full `repo` diff against
+   the frozen `base`. Verify that the bytes hash to `diff_sha`. If the reviewer can read files, have
+   it read that file; if it cannot read the path, supply the verified file contents inline. A
+   missing artifact is unavailable, never a fabricated diff. Never recapture the diff. If
+   `already_issued` is true and you hold a receipt for that task,
    episode and hash, submit it instead of dispatching again. For `prior_blocking_findings`, say
    what was done about each finding (fixed and how, or why it is not a defect); the reviewer checks
    those findings, the changed lines and what they touch. Before submitting the batch, retry any
@@ -180,21 +183,30 @@ considering any reset or redispatch; `mp record-result --reconcile` runs the sam
      our wave ran. **STOP** — surface the takeover via `AskUserQuestion` (reclaim via
      `mp acquire-owner --force`, or abandon this session's recording) (Guard D, §2e¶8).
    - `op:'ask'`, `ask:'blocking-reviews'` → surface `reason` and `blocking_reviews[]` via
-     `AskUserQuestion` (§4). `mp` issues this ask for refused partial recording, standing
-     blockers on unchanged bytes, committed-recovery rework, or a review that did not complete
-     (`error`, incomplete harness coverage for `approve`, or an unavailable reviewer). A refused
-     partial batch writes nothing. A wave with same-wave dependencies records only when all
-     remaining tasks are approved together. Committed recovery keeps its frozen base and requires
-     its explicit recovery path, not ordinary redispatch. Inspect the original preservation checks
+     `AskUserQuestion` (§4), whether the recorder returns the ask immediately or `mp continue`
+     replays it. `mp` asks for refused partial recording, standing blockers on unchanged bytes,
+     committed-recovery rework, or a block without a usable review, complete coverage, or a
+     recorded receipt. Every blocking review in a wave without review has no recorded receipt.
+     A re-driven stored result follows the same rule; with review enabled it can use a durable
+     review event. When any ask entry fails the applicable checks, all entries are labelled:
+     `usable: false` means the reason names a missing requirement, and `usable: true` means the
+     task is blocked by findings. For standing reviews and fresh reviews shown by the native
+     standing-block response, the label checks verdict, reviewer availability, and coverage;
+     a standing review already has a receipt, and the native response doesn't record fresh ones.
+     A refused partial batch writes nothing in the command flow. A wave with same-wave
+     dependencies records only when all remaining tasks are approved together. Committed recovery
+     keeps its frozen base and requires its explicit recovery path, not ordinary redispatch.
+     Inspect the original preservation checks
      before retrying: even the recorder's own state commit can move watched MAIN HEAD and cause refusal.
      Do not retry blindly, reset, clean, or refresh the baseline.
    - `failed[]` non-empty → surface the implementation failures via `AskUserQuestion` (§4).
      Failed/blocked tasks stay `pending` with the marker intact; `next` is `recover_wave` for
      only the unfinished tasks.
    - `qctl[]` non-empty → surface those tasks via `AskUserQuestion` (§4) and hand off to §6.5.
-   - `op:'rework_blocked_tasks'` → ordinary rework for usable, completed `rework` or `reject`
-     reviews; this op does not advance the wave. Recordings keep approved tasks done and
-     committed; the named tasks stay pending.
+   - `op:'rework_blocked_tasks'` → ordinary rework only when every blocking review is a completed
+     `rework` or `reject` from an available reviewer with complete coverage and a recorded receipt.
+     This op does not advance the wave. Recordings keep approved tasks done and committed; the
+     named tasks stay pending.
      Rework those tasks using `blocking_reviews[]`, preserving their scoped edits, then run
      `mp continue` to redispatch only unfinished tasks. The retry commits only those tasks'
      authorized files, not completed siblings' work. Do not check out or clean the blocked
@@ -389,8 +401,9 @@ gates under that contract and restates nothing from it:
 - The §2 `ask:'gate'` op for any durable gate: `branch_finish`, `publication`, `verification_failed`, `no_verification_command`, `docs_normalize`, `intent_unmet`, `deploy_failed`, `deploy_indeterminate`, `no_definition_of_done`, `final_check_invalid`, `live_check_evidence_missing`, `intent_confirm`, `push_archive` — plus the `ask:'push-probe-indeterminate'` op (a re-probe could not verify the install push; halt and re-run, never record `pushed: no`).
 - A spec/plan **review FAIL** or a missing-subsystem REVISE (§2b step 5 / §3a).
 - An implementation `failed`/`blocked` task, a flag-enabled `qctl[]` handoff, an `ask:'blocking-reviews'` op
-  (including a review that did not complete), a review finding that contradicts the run's intent
-  or spec, or host refusal of another review round (§2a). If a reviewer finds the same defect
+  (including incomplete coverage or no recorded receipt, whether returned immediately or replayed
+  by `mp continue`), a review finding that contradicts the run's intent or spec, or host refusal of
+  another review round (§2a). If a reviewer finds the same defect
   persists after a rework meant to fix it, surface the finding and the attempted fix to the
   operator instead of starting another rework. A newly found defect is not a recurrence.
   Ordinary `rework_blocked_tasks` is not a stop. **Blocker re-engagement** after the CD-4

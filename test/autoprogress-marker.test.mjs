@@ -45,6 +45,16 @@ test('execution review records the batch before edits and keys the stop-set to m
   assert.doesNotMatch(stops, /a `blocking` review verdict/);
 });
 
+test('execution review hands off the verified artifact without recapturing the diff', () => {
+  const step = flat(slice('1. **Record.**', '2. **Act on the returned JSON.**', 'the §2a record step'));
+  assert.match(step, /inline diff text or the file named `artifact_file`/);
+  assert.match(step, /verify that the bytes hash to `diff_sha`/i);
+  assert.match(step, /reviewer can read files, have it read that file/);
+  assert.match(step, /cannot read the path, supply the verified file contents inline/);
+  assert.match(step, /missing artifact is unavailable, never a fabricated diff/);
+  assert.match(step, /Never recapture the diff/);
+});
+
 test('the §2d carve-out paragraph exists and still teaches the literal marker token', () => {
   assert.ok(flat(CARVE_OUT).includes('**`<mp-autoprogress>`**'), 'the marker token itself must stay taught');
   assert.ok(flat(CARVE_OUT).includes('auq-guard.sh'), 'the global Stop guard the marker stands down must stay named');

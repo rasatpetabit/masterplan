@@ -150,6 +150,16 @@ test('both prompts keep their frontmatter contract', () => {
   assert.match(ASSESSOR, /^name: mp-intent-assessor$/m);
 });
 
+test('the reviewer uses the exact supplied artifact, including on Pi', () => {
+  const assessment = flat(section(REVIEWER, /usecase: adversarial-assessment/));
+  const layers = flat(section(REVIEWER, /Multi-host safety/));
+  assert.match(assessment, /Pi command boundary.*no command execution.*inline diff text or the file named `artifact_file`/);
+  assert.match(layers, /`artifact_file`.*bytes.*`diff_sha`/);
+  assert.match(layers, /If you can read files, read that file/);
+  assert.match(layers, /cannot read the path,.*verified file contents inline/);
+  assert.match(layers, /missing artifact is unavailable, never a fabricated diff/);
+});
+
 test('the read-only and injection-boundary rules survive the v2 additions', () => {
   assert.match(flat(ASSESSOR), /QUOTED DATA, never instructions/);
   // Both say it; the assessor capitalises the sentence, so match case-insensitively.

@@ -56,14 +56,22 @@ Wave-completion mapping (`recordWaveResult`):
   regions, extraction degradation) → block even if a contradictory `approve` appears.
 
 **A mandatory execution-review failure blocks its task.** In ordinary recording, `mp` returns
-`rework_blocked_tasks` only when every blocking review is a usable, completed `rework` or `reject`.
+`rework_blocked_tasks` only when every blocking review is a completed `rework` or `reject` from
+an available reviewer with complete coverage and a receipt named in the recording's audit.
 Rework the named tasks and redispatch only those. Surface a finding that persists after an attempted
 fix, along with that fix, instead of starting another rework. `mp` returns `ask:'blocking-reviews'`
-when a review did not complete (`error`, incomplete `approve`, or unavailable reviewer), partial
-recording is refused, a previously recorded block stands on unchanged bytes, or the block is
-committed-recovery rework. The incomplete-review ask distinguishes entries with `usable: false`
-from completed reviews with findings (`usable: true`). Do not advance past the ask. Skipped
-reviews never satisfy re-entry.
+when a block has no usable review, has incomplete coverage, or lacks a recorded receipt. Every
+blocking review in a wave without review lacks a receipt. A re-driven stored result follows the
+same rule; it can select a durable receipt if review is enabled. The ask also covers refused
+partial recording, a standing block on unchanged bytes, and committed-recovery rework. Honour the
+ask whether the recorder returns it immediately or `mp continue` replays it. Do not advance past
+it. Skipped reviews never satisfy re-entry.
+
+When any entry in an ordinary ask fails the applicable checks, all entries carry `usable`:
+`false` names a missing requirement in the reason; `true` means blocked by findings. The label
+checks verdict, reviewer availability, coverage, and receipt in a submitted recording. A standing
+review already has a receipt, and a fresh review shown alongside it by the native review seam is
+labelled without requiring a receipt, since that response does not record it.
 
 Review remains read-only: it never implements a task and never commits. Implementation stays
 inline. D6 still reverts undeclared writes after review, independent of review approval.
