@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Native task review descriptors provide the exact diff as a temporary file. Ordinary review attempts identify a previously issued hash for receipt reuse and carry recorded blockers into retry briefs.
-- An ordinary blocking task review is rework for the unfinished tasks, decided by `mp` (`rework_blocked_tasks`). Recording still asks when a wave contains a same-wave dependency, when a blocked task returns unchanged, or when the block is committed recovery. A wave with a same-wave dependency records only when every remaining task is approved together.
+- An ordinary blocking task review is rework for the unfinished tasks, decided by `mp` (`rework_blocked_tasks`). Recording still asks when a dependency prevents partial recording, when a task submitted as done returns unchanged after a previously recorded block, or when the block is committed recovery. A fresh block does not trigger the unchanged-artifact ask, and waived or blocked tasks do not prevent a dependent wave from recording its remaining approvals together.
 - Newly submitted task reviews use one contract. An approval that still carries blocking findings, or a rework with none, is refused and the task stays unrecorded. Fleet receipts must carry both findings arrays, and mixed-vocabulary receipts cannot disagree or approve with blockers. Fleet finding text, locations and evidence survive recording and retry. Reviews already stored by an earlier release read as they did before.
 
 ## [10.2.9] — 2026-11-30

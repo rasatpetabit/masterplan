@@ -3192,14 +3192,15 @@ test('cross-attempt: three attempts select newest dispatch membership, never an 
   assert.throws(() => resolveTaskReviewAttempt(third, 1, slot), /no identifiable entry/);
 });
 
-async function reviewFlowFixture(ids = [1, 2, 3]) {
+async function reviewFlowFixture(ids = [1, 2, 3], { waived } = {}) {
   const tasks = ids.map((id) => ({ id, status: 'pending', wave: 1, files: [`src/${id}.txt`] }));
   const fx = makeNativeFixture({ extra: { tasks, concurrency: { owner_lock: 'off' } } });
   write(fx.bundleDir, 'plan.index.json', JSON.stringify({ tasks: tasks.map((t) => planEntry(t.id, t.wave, t.files)) }));
+  if (waived !== undefined) setReviewFlowTaskStatus(fx, waived, 'waived');
   launchNative(fx);
   fx.dispatch = () => dispatchWaveViaFabric({ statePath: fx.statePath, self: fx.self, now: 2500, policy: dispatchFixture });
   assert.equal((await fx.dispatch()).outcome, 'native-spawn-plan');
-  for (const id of ids) write(fx.WT, `src/${id}.txt`, `candidate ${id}\n`);
+  for (const id of ids) if (id !== waived) write(fx.WT, `src/${id}.txt`, `candidate ${id}\n`);
   fx.result = { wave: 1, tasks: ids.map((id) => ({ task_id: id, digest: workerDigest(id) })) };
   fx.record = (result = fx.result, reviews, args) => crossAttemptRecord(fx, result, reviews, args);
   fx.phaseB = (result, phaseA, records) => fx.record(result, Object.fromEntries(
@@ -3447,4 +3448,103 @@ test('review flow fix: fleet finding text survives Phase B and the next retry br
   write(fx.WT, 'src/1.txt', 'fixed candidate\n');
   const retry = await fx.retry([1]);
   assert.deepEqual(fx.record(retry).pending_reviews[0].prior_blocking_findings, review.blocking_findings);
+});
+
+async function standingBlockFixture(ids = [1, 2]) {
+  const fx = await reviewFlowFixture(ids);
+  const initial = { ...fx.result, tasks: ids.map((id) => ({ task_id: id, digest: workerDigest(id, id === 2 ? 'done' : 'failed') })) };
+  const out = fx.phaseB(initial, fx.record(initial), { 2: fx.block(2) });
+  assert.deepEqual(out.recorded, []);
+  return fx;
+}
+
+function reviewFlowSnapshot(fx) {
+  return { ...x22aSnapshot(fx), dispatch: readWaveDispatchRecord(fx.bundleDir, 1) };
+}
+
+for (const transactional of [true, false]) {
+  const mode = transactional ? 'transactional' : 'non-transactional';
+  for (const changed of [true, false]) {
+    test(`review flow fix: ${mode} Phase B ${changed ? 'records the sibling on changed bytes' : 'names standing and fresh blockers on unchanged bytes'}`, async () => {
+      const fx = await standingBlockFixture(changed ? [1, 2] : [1, 2, 3]);
+      const retry = await fx.retry(changed ? [1, 2] : [1, 2, 3]);
+      if (changed) write(fx.WT, 'src/2.txt', 'changed candidate, still broken\n');
+      const receipts = { 1: x22Approval, 2: changed ? { ...fx.block(2), summary: 'new review' } : x22Approval, 3: fx.block(3) };
+      const providedReviews = Object.fromEntries(retry.tasks.map(({ task_id: id }) => [id, workingReceipt(fx, id, receipts[id])]));
+      const before = reviewFlowSnapshot(fx);
+      let deferredEvents = [];
+      const reviewed = await reviewNativeResult({ statePath: fx.statePath, result: retry, policy: dispatchFixture,
+        providedReviews, ...(transactional ? { onReviewEvents: (events) => { deferredEvents = events; } } : {}) });
+      const out = reviewed.review_block ?? recordWaveResult({ statePath: fx.statePath, result: reviewed,
+        deferredEvents, finalizeDispatch: true });
+      if (changed) {
+        assert.equal(out.op, 'rework_blocked_tasks', 'fresh T2 blocker must not prevent recording T1');
+        assert.deepEqual(out.recorded, [1]);
+        assert.deepEqual(readState(fx.statePath).tasks.map(({ status }) => status), ['done', 'pending']);
+        assert.equal(git(fx.WT, 'diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD'), 'src/1.txt');
+        assert.equal(readWaveDispatchRecord(fx.bundleDir, 1).status, 'recorded');
+      } else {
+        assert.equal(out.ask, 'blocking-reviews');
+        assert.match(out.reason, /unchanged/);
+        assert.deepEqual(out.blocking_reviews.find(({ id }) => id === 2)?.findings[0], fx.block(2).blocking_findings[0]);
+        assert.deepEqual(out.blocking_reviews.find(({ id }) => id === 3)?.findings,
+          [...fx.block(3).blocking_findings, { file: null, line: null, ...fx.block(3).findings[0] }], 'ask also names the fresh T3 blocker');
+        assert.deepEqual(deferredEvents, []);
+        assert.deepEqual(reviewFlowSnapshot(fx), before);
+      }
+    });
+  }
+}
+
+test('review flow fix: direct recorder names standing T2 alongside fresh T3 despite result JSON markers', async () => {
+  const fx = await standingBlockFixture([1, 2, 3]);
+  const retry = await fx.retry([1, 2, 3]);
+  const before = reviewFlowSnapshot(fx);
+  const record = before.dispatch;
+  const tasks = retry.tasks.map(({ task_id: id, digest }) => {
+    const task = record.review_context.tasks.find((entry) => entry.task_id === id);
+    const receipt = workingReceipt(fx, id, id === 3 ? fx.block(3) : x22Approval);
+    const { final_verdict: verdict, findings, blocking_findings, harness, episode_subject } = receipt;
+    return { task_id: id, review_input: { repo: task.repo, sha: receipt.diff_sha },
+      digest: { ...digest, review: { verdict, findings, blocking_findings, harness, episode_subject } } };
+  });
+  const out = recordWaveResult({ statePath: fx.statePath, result: { ...retry, tasks,
+    review_outcome: 'native-reviews-recorded', deferred_review_events: [] } });
+  assert.equal(out.ask, 'blocking-reviews');
+  assert.match(out.reason, /unchanged/);
+  assert.deepEqual(out.blocking_reviews.find(({ id }) => id === 2)?.findings[0], fx.block(2).blocking_findings[0]);
+  assert.deepEqual(out.blocking_reviews.find(({ id }) => id === 3)?.findings[0], fx.block(3).blocking_findings[0]);
+  assert.deepEqual(reviewFlowSnapshot(fx), before);
+});
+
+function setReviewFlowTaskStatus(fx, id, status) {
+  const cli = (...args) => execFileSync(process.execPath, [new URL('../bin/masterplan.mjs', import.meta.url).pathname,
+    args[0], `--state=${fx.statePath}`, `--id=${id}`, ...args.slice(1)]);
+  cli('mark-task', '--status=blocked', '--reason=not proceeding');
+  if (status === 'waived') cli('waive-task', '--reason=approved omission');
+}
+
+test('review flow fix: reconciles past an unchanged review for a blocked task not submitted as done', async () => {
+  const fx = await reviewFlowFixture([2]);
+  fx.phaseB(fx.result, fx.record(), { 2: fx.block(2) });
+  setReviewFlowTaskStatus(fx, 2, 'blocked');
+  const out = recordWaveResult({ statePath: fx.statePath, result: null });
+  assert.equal(out.outcome, 'recorded', 'reconcile must not return the unchanged-review ask');
+  assert.equal(out.mode, 'reconcile');
+  assert.equal(out.ask, undefined);
+  assert.equal(readState(fx.statePath).tasks[0].status, 'blocked');
+});
+
+test('review flow fix: dependent wave records the remaining approvals together after a waiver', async () => {
+  const fx = await reviewFlowFixture([1, 2, 3], { waived: 3 });
+  const index = path.join(fx.bundleDir, 'plan.index.json');
+  const plan = JSON.parse(fs.readFileSync(index, 'utf8'));
+  plan.tasks[1].deps = [1];
+  fs.writeFileSync(index, JSON.stringify(plan));
+  const remaining = { ...fx.result, tasks: fx.result.tasks.filter(({ task_id }) => task_id !== 3) };
+  const out = fx.phaseB(remaining, fx.record(remaining), { 1: x22Approval, 2: x22Approval });
+  assert.deepEqual(out.recorded, [1, 2], 'no unfinished tasks remain in the dependent wave');
+  assert.equal(out.ask, undefined);
+  assert.equal(out.cleared, false, 'leave the all-done marker-clear rule unchanged');
+  assert.deepEqual(readState(fx.statePath).tasks.map(({ status }) => status), ['done', 'done', 'waived']);
 });
