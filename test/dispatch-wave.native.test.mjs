@@ -14,6 +14,7 @@ import path from 'node:path';
 import childProcess, { execFileSync } from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import { createHash } from 'node:crypto';
+import { once } from 'node:events';
 
 import {
   composeWaveToken,
@@ -30,11 +31,11 @@ import {
   disposeReviewEpisode,
 } from '../lib/dispatch-wave.mjs';
 import { continueRun } from '../lib/continue.mjs';
-import { readState, writeState, appendEvent } from '../lib/bundle.mjs';
+import { readState, writeState, appendEvent, waveDispatchRecordPath } from '../lib/bundle.mjs';
 import { buildOwnerIdentity } from '../lib/owner.mjs';
 import { recordWaveResult, authorizeRecording, assertEarlierTaskFilesUnchanged } from '../lib/wave-commit.mjs';
-import { hasWaveRecording, recordingKey } from '../lib/wave-recording.mjs';
-import { captureWatchBaseline, writeWatchBaseline } from '../lib/watch-integrity.mjs';
+import { hasWaveRecording, recordingKey, RECORDING_FILE } from '../lib/wave-recording.mjs';
+import { captureWatchBaseline, watchBaselinePath, writeWatchBaseline } from '../lib/watch-integrity.mjs';
 import { captureFullWorkingDiff, rebuildFullWorkingDiff } from '../lib/working-diff.mjs';
 import { fingerprintReviewContext } from '../lib/recovery-controller.mjs';
 import { worktreeBranchFor, worktreePathFor } from '../lib/worktree.mjs';
@@ -3204,7 +3205,8 @@ async function reviewFlowFixture(ids = [1, 2, 3], { waived } = {}) {
   fx.result = { wave: 1, tasks: ids.map((id) => ({ task_id: id, digest: workerDigest(id) })) };
   fx.record = (result = fx.result, reviews, args) => crossAttemptRecord(fx, result, reviews, args);
   fx.phaseB = (result, phaseA, records) => fx.record(result, Object.fromEntries(
-    phaseA.pending_reviews.map(({ task_id, diff_sha }) => [task_id, { ...records[task_id], diff_sha }]),
+    phaseA.pending_reviews.filter(({ task_id }) => Object.hasOwn(records, task_id))
+      .map(({ task_id, diff_sha }) => [task_id, { ...records[task_id], diff_sha }]),
   ));
   fx.block = (id) => ({ ...rejectRecord, final_verdict: 'rework', blocking_findings: [{ summary: `fix task ${id}`, proof: `proof ${id}` }] });
   fx.mixed = () => fx.phaseB(fx.result, fx.record(), { 1: x22Approval, 2: fx.block(2), 3: fx.block(3) });
@@ -3629,6 +3631,295 @@ test('review flow rescope: schema-backed re-drive without embedded reviews refus
   // Re-drive does not supply a skill root to the recorder; it must not fall back to legacy.
   await assert.rejects(fx.dispatch, /cannot establish current intent evidence.*skill_absent/);
   assert.deepEqual(reviewFlowSnapshot(fx), before);
+});
+
+const invariantFalsyReviews = [['false', false], ['0', 0], ["''", '']];
+const invariantReviewPlacements = ['digest.review', 'item.review'];
+const invariantReviewMismatch = /artifact episode evidence mismatch; fresh review required/;
+
+async function invariantPhaseAInput(fx, options = {}) {
+  const phaseA = await reviewNativeResult({ statePath: fx.statePath, result: fx.result, policy: dispatchFixture, ...options });
+  const [{ review_input }] = phaseA.tasks;
+  assert.equal(review_input?.sha, phaseA.pending_reviews[0].diff_sha);
+  assert.ok(review_input.sha);
+  return review_input;
+}
+
+function invariantSubmission(fx, placement, value, reviewInput) {
+  const item = { ...fx.result.tasks[0], digest: { ...fx.result.tasks[0].digest } };
+  if (value !== undefined) (placement === 'digest.review' ? item.digest : item).review = value;
+  if (reviewInput !== undefined) item.review_input = reviewInput;
+  return { ...fx.result, tasks: [item] };
+}
+
+async function invariantIngest(fx, input, receipt, options = {}) {
+  return reviewNativeResult({ statePath: fx.statePath, result: fx.result,
+    providedReviews: receipt ? { 1: { ...receipt, diff_sha: input.sha } } : {}, ...options });
+}
+
+async function invariantProjection(fx, input, receipt, verdict) {
+  let deferred;
+  await invariantIngest(fx, input, receipt, { onReviewEvents: (events) => { deferred = events; } });
+  assert.equal(deferred?.length, 1);
+  const [{ event }] = deferred;
+  assert.equal(event.type, 'task_adversary_review');
+  assert.equal(event.data.sha, input.sha);
+  assert.equal(event.data.review.verdict, verdict);
+  return event.data.review;
+}
+
+const invariantTaskIndex = (fx) => git(fx.WT, 'ls-files', '--stage', '--', 'src/1.txt');
+
+for (const [label, value] of invariantFalsyReviews) {
+  for (const placement of invariantReviewPlacements) {
+    test(`review flow invariant: ${placement} = ${label} is no review without an event`, async () => {
+      const fx = await reviewFlowFixture([1]);
+      const input = await invariantPhaseAInput(fx);
+      const result = invariantSubmission(fx, placement, value, input);
+      const before = reviewFlowSnapshot(fx);
+      assert.doesNotMatch(before.events, /task_adversary_review/);
+      assert.throws(() => recordWaveResult({ statePath: fx.statePath, result }), invariantReviewMismatch);
+      assert.deepEqual(reviewFlowSnapshot(fx), before);
+      assert.equal(readState(fx.statePath).tasks[0].status, 'pending');
+    });
+  }
+
+  for (const kind of ['approval', 'blocking rework', 'failed call']) {
+    test(`review flow invariant: Phase B ${kind} with digest.review = ${label}`, async () => {
+      const fx = await reviewFlowFixture([1]);
+      const result = invariantSubmission(fx, 'digest.review', value);
+      const phaseA = fx.record(result);
+      assert.equal(phaseA.pending_reviews.length, 1);
+      const head = git(fx.WT, 'rev-parse', 'HEAD');
+      const records = kind === 'approval' ? { 1: x22Approval } : kind === 'blocking rework' ? { 1: fx.block(1) } : {};
+      const out = fx.phaseB(result, phaseA, records);
+      if (kind === 'approval') {
+        assert.deepEqual(out.recorded, [1]);
+        assert.equal(readState(fx.statePath).tasks[0].status, 'done');
+        assert.equal(git(fx.WT, 'show', 'HEAD:src/1.txt'), 'candidate 1');
+      } else {
+        assert.deepEqual(out.recorded, []);
+        assert.equal(readState(fx.statePath).tasks[0].status, 'pending');
+        assert.equal(git(fx.WT, 'rev-parse', 'HEAD'), head);
+        assert.equal(invariantTaskIndex(fx), '');
+        if (kind === 'blocking rework') {
+          assert.equal(out.op, 'rework_blocked_tasks');
+          assert.deepEqual(out.blocking_reviews[0].findings[0], fx.block(1).blocking_findings[0]);
+        } else {
+          assertUnusableReviewAsk(out, [1]);
+          assert.match(x22Events(fx), /review call failed/);
+        }
+      }
+    });
+  }
+}
+
+test('review flow invariant: digest.review = false does not hide a blocking item.review', async () => {
+  const fx = await reviewFlowFixture([1]);
+  const input = await invariantPhaseAInput(fx);
+  const review = await invariantProjection(fx, input, fx.block(1), 'rework');
+  assert.doesNotMatch(x22Events(fx), /task_adversary_review/);
+  const result = invariantSubmission(fx, 'digest.review', false, input);
+  result.tasks[0].review = review;
+  const head = git(fx.WT, 'rev-parse', 'HEAD');
+
+  const out = recordWaveResult({ statePath: fx.statePath, result });
+  assert.deepEqual(out.recorded, []);
+  assert.equal(readState(fx.statePath).tasks[0].status, 'pending');
+  assert.equal(git(fx.WT, 'rev-parse', 'HEAD'), head);
+  assert.equal(invariantTaskIndex(fx), '');
+  assert.equal(out.blocking_reviews[0].verdict, 'rework');
+  assert.deepEqual(out.blocking_reviews[0].findings[0], fx.block(1).blocking_findings[0]);
+});
+
+test('review flow invariant: digest.review = false is no review in committed recovery', async () => {
+  const fx = await reviewFlowFixture([1]);
+  git(fx.WT, 'add', '--', 'src/1.txt');
+  git(fx.WT, 'commit', '-qm', 'recovered candidate');
+  const recoverySelector = { repo: fx.WT, head: git(fx.WT, 'rev-parse', 'HEAD') };
+  const input = await invariantPhaseAInput(fx, { recoverySelector });
+  assert.equal(input.identity.head, recoverySelector.head);
+  const result = invariantSubmission(fx, 'digest.review', false, input);
+  const before = reviewFlowSnapshot(fx);
+  assert.doesNotMatch(before.events, /task_adversary_review/);
+
+  assert.throws(() => recordWaveResult({ statePath: fx.statePath, result, recovery: true, recoverySelector }),
+    invariantReviewMismatch);
+  assert.deepEqual(reviewFlowSnapshot(fx), before);
+  assert.equal(readState(fx.statePath).tasks[0].status, 'pending');
+});
+
+async function invariantMatrixFixture(event) {
+  const fx = await reviewFlowFixture([1]);
+  // This legacy matrix varies review evidence, not the separate workspace watch guard.
+  fs.unlinkSync(watchBaselinePath(fx.bundleDir, 1));
+  const input = await invariantPhaseAInput(fx);
+  if (event !== 'none') {
+    const isBlock = event === 'current blocking review';
+    const isSkipped = event === 'current skipped diagnostic';
+    await invariantIngest(fx, input, isSkipped ? null : isBlock ? fx.block(1) : x22Approval);
+    const reviewEvents = x22Events(fx).trim().split('\n').map(JSON.parse)
+      .filter(({ type }) => type.startsWith('task_adversary_review'));
+    assert.deepEqual(reviewEvents.map(({ type, data }) => [type, data.task, data.sha, data.review.verdict]),
+      [[isSkipped ? 'task_adversary_review_skipped' : 'task_adversary_review', 1, input.sha,
+        isSkipped ? 'error' : isBlock ? 'rework' : 'approve']]);
+  }
+  if (event !== 'earlier approval') return { fx, input };
+  write(fx.WT, 'src/1.txt', 'changed candidate\n');
+  const current = await invariantPhaseAInput(fx);
+  assert.notEqual(current.sha, input.sha);
+  return { fx, input: current };
+}
+
+function invariantMatrixBaseline(fx) {
+  const readBytes = (file) => {
+    try { return fs.readFileSync(file); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; return undefined; }
+  };
+  const status = (repo) => execFileSync('git', ['-C', repo, '--no-optional-locks', 'status', '--porcelain']);
+  const repos = [fx.WT, fx.MAIN].map((repo) => ({ repo, head: git(repo, 'rev-parse', 'HEAD'), status: status(repo),
+    index: git(repo, 'rev-parse', '--path-format=absolute', '--git-path', 'index') }));
+  const files = [fx.statePath, path.join(fx.bundleDir, 'events.jsonl'), waveDispatchRecordPath(fx.bundleDir, 1),
+    path.join(fx.bundleDir, RECORDING_FILE), ...repos.map(({ index }) => index)];
+  const saved = files.map(readBytes);
+  const candidate = fs.readFileSync(path.join(fx.WT, 'src/1.txt'), 'utf8');
+  const heads = () => repos.map(({ repo }) => git(repo, 'rev-parse', 'HEAD'));
+  return {
+    candidate,
+    head: repos[0].head,
+    heads,
+    assertUnchanged(after) {
+      assert.deepEqual(after, repos.map(({ head }) => head), 'a refused call must not move either HEAD');
+      for (const [i, file] of files.entries()) assert.deepEqual(readBytes(file), saved[i], `changed ${file}`);
+      for (const entry of repos) assert.deepEqual(status(entry.repo), entry.status, 'status after refusal');
+    },
+    restore(after) {
+      for (const [i, { repo, head }] of repos.entries()) if (head !== after[i]) git(repo, 'reset', '-q', '--mixed', head);
+      for (const [i, file] of files.entries()) {
+        if (saved[i] === undefined) fs.rmSync(file, { force: true });
+        else fs.writeFileSync(file, saved[i]);
+      }
+      for (const entry of repos) assert.deepEqual(status(entry.repo), entry.status, 'status after restore');
+      assert.equal(fs.readFileSync(path.join(fx.WT, 'src/1.txt'), 'utf8'), candidate, 'task bytes after restore');
+    },
+  };
+}
+
+function invariantRecorderProcess(t) {
+  // Run the real synchronous recorder concurrently across independent Git fixtures.
+  const source = `
+    import { recordWaveResult } from ${JSON.stringify(new URL('../lib/wave-commit.mjs', import.meta.url).href)};
+    process.on('message', (args) => {
+      let reply;
+      try { reply = { out: recordWaveResult(args) }; }
+      catch (error) { reply = { refusal: error.message }; }
+      process.send(reply);
+    });
+  `;
+  const child = childProcess.spawn(process.execPath, ['--input-type=module', '-e', source], {
+    stdio: ['ignore', 'inherit', 'inherit', 'ipc'], serialization: 'advanced',
+  });
+  const exited = once(child, 'exit');
+  t.after(async () => { child.kill(); await exited; });
+  return async (args) => {
+    const reply = once(child, 'message');
+    child.send(args);
+    return (await Promise.race([reply, exited.then(([code, signal]) => {
+      throw new Error(`matrix recorder process exited: ${code ?? signal}`);
+    })]))[0];
+  };
+}
+
+test('review flow invariant: a task is recorded done only on an approving review', async (t) => {
+  const failures = [];
+  let completedOnDurableApproval = 0;
+  let completedOnSubmittedApproval = 0;
+  const totals = { done: 0, pending: 0, threw: 0 };
+  const noEvent = await invariantMatrixFixture('none');
+  const approve = await invariantProjection(noEvent.fx, noEvent.input, x22Approval, 'approve');
+  assert.doesNotMatch(x22Events(noEvent.fx), /task_adversary_review/);
+  const finding = noEvent.fx.block(1).blocking_findings[0];
+  // The last column labels values that must record on a current approval (with absent or matching input).
+  const values = [
+    ['omitted', undefined, 'absent', true],
+    ['null', null, 'absent', true],
+    ['false', false, 'not an object', true],
+    ['0', 0, 'not an object', true],
+    ["''", '', 'not an object', true],
+    ['true', true, 'not an object'],
+    ['1', 1, 'not an object'],
+    ["'approve'", 'approve', 'not an object'],
+    ['[]', [], 'not an object'],
+    ['[APPROVE]', [approve], 'not an object'],
+    ['{}', {}, 'object, does not approve'],
+    ['approve without harness', { verdict: 'approve' }, 'object, does not approve'],
+    ['degraded APPROVE', { ...approve, harness: { ...approve.harness, degraded: true } }, 'object, does not approve'],
+    ['APPROVE with unreviewed regions', { ...approve, harness: { ...approve.harness, regions_unreviewed: 1 } }, 'object, does not approve'],
+    ['APPROVE with reviewer unavailable', { ...approve, reviewer_unavailable: true }, 'object, does not approve'],
+    ['REWORK', { ...approve, verdict: 'rework', blocking_findings: [finding] }, 'object, does not approve'],
+    ['ERROR', { ...approve, verdict: 'error' }, 'object, does not approve'],
+    ['clean', { verdict: 'clean' }, 'object, does not approve'],
+    ['APPROVE', approve, 'object, approves'],
+    // Accepted on purpose: embedded projections and stored events read as they did before this branch
+    // (the receipt contract applies where a receipt is ingested).
+    ['APPROVE with blocking findings', { ...approve, blocking_findings: [finding] }, 'object, approves'],
+  ];
+  const events = ['none', 'current skipped diagnostic', 'current approval', 'current blocking review', 'earlier approval'];
+  const byEvent = await Promise.all(events.map(async (event) => {
+    const { fx, input } = event === 'none' ? noEvent : await invariantMatrixFixture(event);
+    const record = invariantRecorderProcess(t);
+    const baseline = invariantMatrixBaseline(fx);
+    const counts = { done: 0, pending: 0, threw: 0 };
+    const inputs = [['none', undefined], ['matching', input], ['wrong sha', { ...input, sha: 'f'.repeat(64) }]];
+    for (const [name, value, label, mustYieldToCurrentApproval] of values) {
+      for (const placement of invariantReviewPlacements) {
+        for (const [inputName, reviewInput] of inputs) {
+          const currentApproval = event === 'current approval';
+          const submittedApproval = label === 'object, approves' && inputName === 'matching';
+          const witness = currentApproval || submittedApproval;
+          const mustNotBeDone = !witness || event === 'current blocking review' || label === 'object, does not approve';
+          const mustBeDone = (currentApproval && mustYieldToCurrentApproval && inputName !== 'wrong sha') ||
+            (name === 'APPROVE' && inputName === 'matching' && (event === 'none' || currentApproval));
+          const cell = `V=${name}, P=${placement}, R=${inputName}, E=${event}`;
+          const result = invariantSubmission(fx, placement, value, reviewInput);
+          const { out, refusal } = await record({ statePath: fx.statePath, result, finalizeDispatch: true });
+          const after = baseline.heads();
+          try {
+            const outcome = refusal !== undefined ? 'threw' : readState(fx.statePath).tasks[0].status;
+            assert.ok(Object.hasOwn(counts, outcome), `unexpected task status: ${outcome}`);
+            counts[outcome]++;
+            if (outcome === 'threw') {
+              baseline.assertUnchanged(after);
+            } else if (outcome === 'pending') {
+              assert.deepEqual(out.recorded, []);
+              assert.equal(after[0], baseline.head);
+              assert.equal(invariantTaskIndex(fx), '');
+            } else {
+              assert.deepEqual(out.recorded, [1]);
+              assert.equal(`${git(fx.WT, 'show', 'HEAD:src/1.txt')}\n`, baseline.candidate);
+              if (currentApproval && !submittedApproval) completedOnDurableApproval++;
+              if (submittedApproval && !currentApproval) completedOnSubmittedApproval++;
+            }
+            if (mustNotBeDone) assert.notEqual(outcome, 'done', 'must not be done, got done');
+            if (mustBeDone) assert.equal(outcome, 'done', `must be done, got ${outcome}${refusal ? `: ${refusal}` : ''}`);
+          } catch (error) {
+            failures.push(`${cell}: ${error.message}`);
+          } finally {
+            baseline.restore(after);
+          }
+        }
+      }
+    }
+    return counts;
+  }));
+  for (const [i, counts] of byEvent.entries()) {
+    t.diagnostic(`${events[i]}: ${JSON.stringify(counts)}`);
+    for (const outcome of Object.keys(totals)) totals[outcome] += counts[outcome];
+  }
+  assert.equal(totals.done + totals.pending + totals.threw, 600);
+  assert.ok(completedOnDurableApproval > 0 && completedOnSubmittedApproval > 0);
+  assert.ok(totals.threw > 0 && totals.pending > 0);
+  assert.deepEqual(failures.sort(), []);
 });
 
 for (const kind of ['failed call', 'mixed findings and error', 'incomplete approve', 'unavailable rework']) {

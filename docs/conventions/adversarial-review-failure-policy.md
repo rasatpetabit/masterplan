@@ -45,6 +45,8 @@ every `done` task:
    without `final_verdict` is malformed. Stored reviews are read as they were before.
 5. Persist before `recordWaveResult`.
 
+A submitted `review` that is not an object counts as no review.
+
 Wave-completion mapping (`recordWaveResult`):
 
 - `approve` with healthy, complete harness coverage → no `blocking_reviews[]` entry.
