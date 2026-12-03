@@ -272,14 +272,19 @@ Masterplan does **not** own the review engine. When review is on, for every `don
    authorizes the entire batch before opening a write-ahead recording (see below). Review
    evidence is written before task marks; the journal carries the whole accepted batch if the
    state, event log, or Git commits lag.
-5. Submit the whole batch before editing, including blockers. An ordinary blocking review
-   settles the dispatch attempt, not the task. The recorder (or `continue` completing an
-   interrupted recording) returns `rework_blocked_tasks`; `continue` redispatches unfinished
-   tasks without resetting their files. Disjoint approved siblings keep their commits and
-   review evidence. The recorder refuses partial recording without writes if any task in the
-   wave depends on another task in it, or if a changed file belongs to accepted and blocked
-   tasks. Refused partial recording, committed recovery and standing blockers on unchanged
-   bytes return `ask:'blocking-reviews'` instead of ordinary rework.
+5. Before submitting the batch, retry a call that returned no usable receipt under the host's
+   rules. Retry only that review call, not implementation or the reviews already held. Submit an
+   `error` receipt only if a usable review cannot be obtained; it stops the run. Submit the whole
+   batch before editing, including blockers. If every blocking review is a usable, completed
+   `rework` or `reject`, the recorder (or `continue` completing an interrupted recording) returns
+   `rework_blocked_tasks`; `continue` redispatches unfinished tasks without resetting their files.
+   Disjoint approved siblings keep their commits and review evidence. The recorder refuses partial
+   recording without writes if any task in the wave depends on another task in it, or if a changed
+   file belongs to accepted and blocked tasks. A status of `blocked` or `waived` is not unfinished
+   for the dependency check. A review that did not complete, refused partial recording, committed
+   recovery, or a standing blocker on unchanged bytes returns `ask:'blocking-reviews'`. Only tasks
+   submitted as done are checked for a standing blocker, and a completed wave recording must have
+   named the eligible review in its audit; an event appended by the current batch does not count.
 
 All chunking, retries, reconciliation, findings extraction, and verdict semantics live in the
 harness-native review engine (`/srv/workflows/policy/dispatch.md`, fed by model-free C1 intent from

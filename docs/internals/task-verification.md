@@ -151,10 +151,11 @@ The harness review record is projected by `lib/task-review.mjs` into the **canon
 
 A newly submitted receipt is checked before that projection. `approve` with blocking
 findings, and `rework` with none, are malformed: the review blocks and the task is not
-recorded. `reject` with no blocking findings stays valid. A fleet receipt
-(`disposition`, `blockers[]`, `advisories[]`) is mapped first (`accept` to `approve`,
-`revise` to `rework`, `reject` to `reject`, `inconclusive` to `error`); an unknown
-disposition is malformed. Stored events are not put through this check.
+recorded. `reject` with no blocking findings stays valid. A fleet receipt requires both
+`blockers[]` and `advisories[]` and is mapped first (`accept` to `approve`, `revise` to
+`rework`, `reject` to `reject`, `inconclusive` to `error`). Unknown or conflicting
+verdicts and fleet entries with no finding text are malformed. The mapping preserves
+locations and evidence in canonical findings. Stored events are not put through this check.
 
 `recordWaveResult` consumes that projection only (never prose). Wave-gate mapping:
 
@@ -165,11 +166,14 @@ disposition is malformed. Stored events are not put through this check.
 | `error` | task + failure reason |
 | incomplete harness coverage (degraded, timed out, stalled, deadline exceeded, unreviewed regions, extraction degraded) | treated as blocking even if a contradictory `approve` appears |
 
-A blocking review never records its task done. For an ordinary independent wave, `mp` returns
-`rework_blocked_tasks`: the orchestrator reworks the named pending tasks and redispatches only
-those, without asking merely because the review blocked. `mp` returns `ask:'blocking-reviews'`
-when partial recording is refused, the blocked artifact is unchanged, or the block is
-committed-recovery rework. A mandatory review failure never satisfies re-entry.
+A blocking review never records its task done. For ordinary recording, `mp` returns
+`rework_blocked_tasks` only if all the blocking reviews are usable, completed `rework` or
+`reject` receipts. The orchestrator reworks the named pending tasks and redispatches only those.
+`mp` returns `ask:'blocking-reviews'` when a review did not complete, partial recording is refused,
+a recorded block stands on unchanged bytes, or the block is committed-recovery rework. For a call
+that returned no usable receipt, retry only that review call under the host's rules before submitting
+the batch. Keep the implementation and reviews already held. Submit an `error` receipt only if a
+usable review cannot be obtained; that stops the run. A skipped review never satisfies re-entry.
 
 Legacy events without `data.review` still re-drive conservatively (pre-centralization verdict
 prose is mapped only at the reader seam). New events are never interpreted from prose.

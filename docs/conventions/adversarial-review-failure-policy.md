@@ -32,15 +32,20 @@ every `done` task:
 
 1. Capture the full edit-locus working diff (tracked + untracked; never scope-filtered).
 2. Bind identity as `run + task + sha256(exact payload)`.
-3. Run the harness-native adversary review once — the `run_native_reviews` seam (or reuse a
-   completed structured event for the same key).
+3. Run the harness-native adversary review through `run_native_reviews` (or reuse a completed
+   structured event for the same key). If a call returns no usable receipt, retry that review call
+   under the host's rules before submitting the batch; do not retry implementation or reviews
+   already held. Submit an `error` receipt only when a usable review cannot be obtained; it stops
+   the run.
 4. Project the harness review record into the compact canonical shape:
    `verdict ∈ { approve, rework, reject, error }` plus findings and harness metadata.
    On a newly submitted receipt, `approve` with blocking findings and `rework` with
    none are malformed and block; `reject` with none stays valid. The fleet shape
    (`disposition`, `blockers[]`, `advisories[]`) maps `accept`/`revise`/`reject`/`inconclusive`
-   to `approve`/`rework`/`reject`/`error`. An unknown disposition is malformed. A stored
-   event is read as it was stored.
+   to `approve`/`rework`/`reject`/`error`. Both fleet finding arrays must be present. Unknown or
+   conflicting verdicts, approvals with blockers, and fleet entries with no finding text are
+   malformed. Finding text, locations, and evidence are preserved. Stored reviews are read as
+   they were before.
 5. Persist before `recordWaveResult`.
 
 Wave-completion mapping (`recordWaveResult`):
@@ -51,11 +56,15 @@ Wave-completion mapping (`recordWaveResult`):
 - Incomplete harness coverage (degraded, timed out, stalled, deadline exceeded, unreviewed
   regions, extraction degradation) → block even if a contradictory `approve` appears.
 
-**A mandatory execution-review failure blocks its task.** `mp` returns `rework_blocked_tasks`
-for an ordinary independent wave: rework the named tasks and redispatch only those. It returns
-`ask:'blocking-reviews'` when partial recording is refused, the artifact is unchanged, or the
-block is committed-recovery rework. Do not advance past that ask. Failed reviews never satisfy
-re-entry; a changed artifact is reviewed again, and unchanged bytes are not.
+**A mandatory execution-review failure blocks its task.** In ordinary recording, `mp` returns
+`rework_blocked_tasks` only when every blocking review is a usable, completed `rework` or `reject`.
+Rework the named tasks and redispatch only those. Surface a finding that persists after an attempted
+fix, along with that fix, instead of starting another rework. `mp` returns `ask:'blocking-reviews'`
+when a review did not complete (`error`, incomplete `approve`, or unavailable reviewer), partial
+recording is refused, a previously recorded block stands on unchanged bytes, or the block is
+committed-recovery rework. The incomplete-review ask distinguishes entries with `usable: false`
+from completed reviews with findings (`usable: true`). Do not advance past the ask. Skipped
+reviews never satisfy re-entry.
 
 Review remains read-only: it never implements a task and never commits. Implementation stays
 inline. D6 still reverts undeclared writes after review, independent of review approval.

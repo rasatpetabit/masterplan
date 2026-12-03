@@ -3548,3 +3548,64 @@ test('review flow fix: dependent wave records the remaining approvals together a
   assert.equal(out.cleared, false, 'leave the all-done marker-clear rule unchanged');
   assert.deepEqual(readState(fx.statePath).tasks.map(({ status }) => status), ['done', 'done', 'waived']);
 });
+
+function assertUnusableReviewAsk(out, withoutReview, withFindings = []) {
+  assert.equal(out.op, 'ask', 'a review that did not complete must stop rather than start implementation rework');
+  assert.equal(out.ask, 'blocking-reviews');
+  assert.match(out.reason, new RegExp(`task[s]? ${withoutReview.join(', ')}[^.]*no usable review`, 'i'));
+  if (withFindings.length) assert.match(out.reason, new RegExp(`task[s]? ${withFindings.join(', ')}[^.]*blocked by findings`, 'i'));
+  assert.deepEqual(out.blocking_reviews.filter(({ usable }) => usable === false).map(({ id }) => id), withoutReview);
+  assert.deepEqual(out.blocking_reviews.filter(({ usable }) => usable === true).map(({ id }) => id), withFindings);
+}
+
+for (const kind of ['failed call', 'mixed findings and error', 'incomplete approve', 'unavailable rework']) {
+  test(`review flow fix: asks after a batch with ${kind}`, async () => {
+    const mixed = kind === 'mixed findings and error';
+    const fx = await reviewFlowFixture(mixed ? [1, 2, 3] : [1, 2]);
+    const phaseA = fx.record();
+    const records = { 1: { ...x22Approval, diff_sha: phaseA.pending_reviews[0].diff_sha } };
+    const sha = phaseA.pending_reviews[1].diff_sha;
+    if (mixed) Object.assign(records, { 2: { ...fx.block(2), diff_sha: sha },
+      3: { ...x22Approval, final_verdict: 'error', diff_sha: phaseA.pending_reviews[2].diff_sha } });
+    if (kind === 'incomplete approve') records[2] = { ...x22Approval, diff_sha: sha, harness: { regions_unreviewed: 1 } };
+    if (kind === 'unavailable rework') records[2] = { ...fx.block(2), diff_sha: sha, reviewer_identity: {} };
+    const out = fx.record(fx.result, records);
+    assertUnusableReviewAsk(out, mixed ? [3] : [2], mixed ? [2] : []);
+    assert.deepEqual(out.recorded, [1]);
+    assert.deepEqual(readState(fx.statePath).tasks.map(({ status }) => status), mixed ? ['done', 'pending', 'pending'] : ['done', 'pending']);
+    assert.match(x22Events(fx), /"type":"task_adversary_review_skipped"/);
+    assert.equal(git(fx.WT, 'diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD'), 'src/1.txt');
+  });
+}
+
+test('review flow fix: mp continue replays the unusable-review ask after an interrupted recording', async (t) => {
+  const fx = await reviewFlowFixture([1, 2]);
+  const phaseA = fx.record();
+  let deferredEvents;
+  const result = await reviewNativeResult({ statePath: fx.statePath, result: fx.result, policy: dispatchFixture,
+    providedReviews: { 1: { ...x22Approval, diff_sha: phaseA.pending_reviews[0].diff_sha } },
+    onReviewEvents: (events) => { deferredEvents = events; } });
+  const rename = fs.renameSync;
+  const fault = t.mock.method(fs, 'renameSync', (from, to) => {
+    rename(from, to);
+    if (String(to).endsWith('/.wave-recording.json')) throw new Error('injected crash after journal');
+  });
+  try {
+    assert.throws(() => recordWaveResult({ statePath: fx.statePath, result, deferredEvents,
+      finalizeDispatch: true }), /injected crash after journal/);
+  } finally { fault.mock.restore(); }
+  assert.equal(hasWaveRecording(fx.statePath), true);
+  const resumed = JSON.parse(execFileSync(process.execPath, [new URL('../bin/masterplan.mjs', import.meta.url).pathname,
+    'continue', `--state=${fx.statePath}`, '--now=3100'], { encoding: 'utf8' }));
+  assertUnusableReviewAsk(resumed, [2]);
+  assert.deepEqual(resumed.recorded, [1]);
+  assert.equal(hasWaveRecording(fx.statePath), false);
+  assert.deepEqual(readState(fx.statePath).tasks.map(({ status }) => status), ['done', 'pending']);
+});
+
+test('review flow fix: rework reason stops when an attempted fix leaves the same defect', async () => {
+  const fx = await reviewFlowFixture();
+  const { reason } = fx.mixed();
+  assert.match(reason, /same defect persists after a rework.*surface the finding and the attempted fix to the operator instead of starting another rework/i);
+  assert.match(reason, /newly found defect is not a recurrence/i);
+});
