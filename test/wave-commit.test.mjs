@@ -278,8 +278,10 @@ test('record-result preserves legacy blocking review on redrive', () => {
       task_id: 1, review, digest: { ...digest(1, 'done').digest, review },
     }] },
   });
+  assert.equal(res.op, 'ask');
+  assert.equal(res.ask, 'blocking-reviews');
   assert.deepEqual(res.blocking_reviews, [{ id: 1, verdict: 'reject',
-    findings: [{ summary: 'legacy blocker', severity: 'blocking' }] }]);
+    findings: [{ summary: 'legacy blocker', severity: 'blocking' }], usable: false }]);
   assert.deepEqual(res.recorded, []);
   assert.equal(readState(fx.statePath).tasks[0].status, 'pending');
 });

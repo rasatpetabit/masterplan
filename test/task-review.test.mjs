@@ -66,6 +66,17 @@ describe('taskReviewBlocksWave', () => {
     assert.equal(taskReviewBlocksWave(projectReviewRecord(record('approve'))), false);
   });
 
+  it('preserves raw harness values and short-circuits before reading coverage', () => {
+    assert.equal(taskReviewBlocksWave({ verdict: 'approve', harness: {} }), undefined);
+    assert.equal(taskReviewBlocksWave({ verdict: 'approve', harness: null }), true);
+    const degraded = { degraded: 'degraded', get timed_out() { assert.fail('read a later harness condition'); } };
+    assert.equal(taskReviewBlocksWave({ verdict: 'approve', harness: degraded }), 'degraded');
+    for (const review of [{ verdict: 'reject' }, { verdict: 'approve', reviewer_unavailable: true }]) {
+      Object.defineProperty(review, 'harness', { get() { assert.fail('read the harness after an early refusal'); } });
+      assert.equal(taskReviewBlocksWave(review), true);
+    }
+  });
+
   for (const verdict of ['rework', 'reject', 'error']) {
     it(`blocks ${verdict}`, () => {
       assert.equal(taskReviewBlocksWave(projectReviewRecord(record(verdict))), true);

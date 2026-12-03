@@ -398,6 +398,7 @@ for (const mixed of [true, false]) {
     assert.deepEqual(recorded, mixed ? [1] : []);
     assert.deepEqual(review_rework, [tasks.at(-1).id]);
     assert.equal(blocking_reviews[0].id, tasks.at(-1).id);
+    assert.equal(blocking_reviews[0].usable, false);
     assert.deepEqual(res.record.record_outcome.review_rework, review_rework);
     assert.deepEqual(res.record.record_outcome.blocking_reviews, blocking_reviews);
     // Exercise replay of the historical event without re-evaluating the review.
@@ -407,7 +408,10 @@ for (const mixed of [true, false]) {
     const recovered = await fx.redrive();
     assert.deepEqual(recovered.record_result, { outcome: 'already-finalized', recorded, failed: [], cleared: false });
     assert.deepEqual(recovered.record.record_outcome.review_rework, review_rework);
-    assert.deepEqual(recovered.record.record_outcome.blocking_reviews, blocking_reviews);
+    const audit = readEvents(fx.bundleDir).findLast(({ type }) => type === 'wave_recorded');
+    assert.deepEqual(recovered.record.record_outcome.blocking_reviews, audit.blocking_reviews);
+    assert.deepEqual(recovered.record.record_outcome.blocking_reviews,
+      blocking_reviews.map(({ usable, ...entry }) => entry));
   });
 }
 
