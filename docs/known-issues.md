@@ -4,34 +4,19 @@ Findings raised against masterplan during real runs, recorded rather than fixed
 in place so the run that found them stayed on its own scope. Each entry names how
 it was hit, so a fix can be verified against the same path.
 
-## 1. The spec gate's review requirement contradicts the 2026-08-07 operator ruling
+## 1. The spec gate requires a review; the old "no review gate" citation is gone
 
 **Hit during:** `hindsight-integration` run, spec gate, 2026-08-08.
 
 `enforceGateReview` blocks the spec -> plan transition until a cross-vendor
-adversarial review of the current spec artifacts is recorded. The host behavior
-policy (`docs/policy/outcome-evidence.md` § "Review before approval", propagated
-into every harness through the managed `behavior-policy` block) says the opposite
-for this specific artifact:
-
-> **Spec** — no review gate. Write it and put it in front of the user.
-
-The same policy does require a review at the *plan* gate ("one fresh-context
-cross-vendor adversarial review of the exact artifact before asking for
-approval"), so the conflict is narrow: it is the **spec** gate only, and the plan
-gate is correct as implemented.
-
-The practical effect is that a run either burns adversary-lane rounds the policy
-says it should not need, or records a `skipped` to get past a gate the policy
-never wanted. Neither is a good default.
+adversarial review of the current spec artifacts is recorded. This entry used to
+quote a 2026-08-07 ruling, "Spec — no review gate", as current fleet policy. That
+sentence is not in current fleet policy. The spec gate's review requirement stands
+on masterplan's own gate contract, and this entry no longer treats the missing
+sentence as a conflict to resolve.
 
 Note the review itself was not wasted in that run — 19 findings were accepted
-into the frozen goals. The issue is that the gate is mandatory, not that review
-is worthless.
-
-**Options, none taken yet:** drop the spec-gate review requirement to match the
-ruling; keep it but default to `skipped` with a policy citation; or make it
-configurable per bundle.
+into the frozen goals.
 
 ## 2. Harness-native review output carries no timestamp
 
@@ -49,3 +34,14 @@ review actually read — would make the check exact. **Resolved by the native
 cutover:** masterplan no longer calls a review control plane; it records reviews
 via `mp record-result --reviews-file` (per-task) and `mp record-gate-review`
 (gates), both of which stamp the record with the review time at ingestion.
+
+## 3. Same-wave path declarations do not equate relative and absolute spellings
+
+**Hit during:** review of a task-scoped review artifact, 2026-12-03. Not fixed here.
+
+`declarationsOverlap` (`lib/declared-scope.mjs`) has no repository root. A relative
+path and an absolute path for the same file do not overlap, so two tasks in one
+wave can declare that file in the two spellings and pass the disjointness check.
+Two implementers can then be dispatched onto one file. Recording a changed file
+that is declared both ways, with one task approved and one blocked, is refused
+separately; this dispatch hole remains.

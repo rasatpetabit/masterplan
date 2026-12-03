@@ -36,6 +36,11 @@ every `done` task:
    completed structured event for the same key).
 4. Project the harness review record into the compact canonical shape:
    `verdict ∈ { approve, rework, reject, error }` plus findings and harness metadata.
+   On a newly submitted receipt, `approve` with blocking findings and `rework` with
+   none are malformed and block; `reject` with none stays valid. The fleet shape
+   (`disposition`, `blockers[]`, `advisories[]`) maps `accept`/`revise`/`reject`/`inconclusive`
+   to `approve`/`rework`/`reject`/`error`. An unknown disposition is malformed. A stored
+   event is read as it was stored.
 5. Persist before `recordWaveResult`.
 
 Wave-completion mapping (`recordWaveResult`):

@@ -553,8 +553,8 @@ function computeGateHash(descriptors, prereadIndex) {
 }
 // The guard. UNCONDITIONAL: it never reads state.review.adversary — a missing/off flag must NOT be able
 // to silently disable enforcement (H5 fail-closed). A recorded done OR skipped event at the CURRENT hash
-// satisfies it (fail-soft: a degraded lane records a skip and the flow advances — docs/policy/dispatch.md,
-// the lane never hard-blocks). --force is the explicit escape hatch: it appends a `<gate>_gate_bypassed`
+// satisfies it (a degraded lane records an evidenced skip and the flow advances; that is
+// masterplan's own gate contract, and the lane never hard-blocks). --force is the explicit escape hatch: it appends a `<gate>_gate_bypassed`
 // audit event and returns (no resolve/hash, so recovery works even with missing/escaping artifacts).
 // Otherwise it writes the actionable run_gate_review op to fd 1 with a SYNCHRONOUS write (never out()+exit
 // — process.exit can truncate a buffered large write) and EXITS NONZERO (3): a dumb caller fails loudly,

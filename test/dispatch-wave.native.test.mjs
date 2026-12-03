@@ -3367,3 +3367,29 @@ test('review flow: an older sequencer gets self-contained rework instructions an
   assert.deepEqual(state.active_run.review_rework, first.tasks);
   assert.deepEqual(state.tasks.filter((t) => first.tasks.includes(t.id)).map((t) => t.status), ['pending', 'pending']);
 });
+
+test('review flow: approve with blocking findings is malformed and the task is not recorded', async () => {
+  const fx = await reviewFlowFixture([1]);
+  const phaseA = fx.record();
+  const head = git(fx.WT, 'rev-parse', 'HEAD');
+  const out = fx.phaseB(fx.result, phaseA, { 1: { ...x22Approval, blocking_findings: [{ summary: 'still broken' }] } });
+  assert.deepEqual(out.recorded, []);
+  assert.equal(readState(fx.statePath).tasks[0].status, 'pending');
+  assert.equal(git(fx.WT, 'rev-parse', 'HEAD'), head);
+  assert.match(x22Events(fx), /malformed review record: approve with blocking findings/);
+  assert.doesNotMatch(x22Events(fx), /"verdict":"approve"/);
+});
+
+test('review flow: rework without findings is malformed and the task is not recorded', async () => {
+  const fx = await reviewFlowFixture([1]);
+  const phaseA = fx.record();
+  const head = git(fx.WT, 'rev-parse', 'HEAD');
+  const out = fx.phaseB(fx.result, phaseA, { 1: {
+    ...rejectRecord, final_verdict: 'rework', findings: [], blocking_findings: [], summary: 'rework with nothing',
+  } });
+  assert.deepEqual(out.recorded, []);
+  assert.equal(readState(fx.statePath).tasks[0].status, 'pending');
+  assert.equal(git(fx.WT, 'rev-parse', 'HEAD'), head);
+  assert.match(x22Events(fx), /malformed review record: rework without blocking findings/);
+  assert.doesNotMatch(x22Events(fx), /"verdict":"rework"/);
+});

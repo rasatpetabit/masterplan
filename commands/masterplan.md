@@ -837,8 +837,8 @@ not surface it as an error — satisfy it:
    `mp record-gate-review --state=<path> --gate=<op.gate> --status=skipped --reason="<the actual error,
    verbatim-tight>" --digest-file=<captured stderr>` — **both `--reason` (non-empty) AND `--digest-file`
    (readable, non-empty) are REQUIRED**: a skip must carry evidence the operator looked, not a bare bypass.
-   Then re-run the transition (a recorded skip satisfies the gate — this review is fail-soft by policy,
-   `/srv/workflows/policy/dispatch.md`). **A skip is an evidenced review outage, never a convenience.** Do NOT record
+   Then re-run the transition (a recorded skip with that evidence satisfies the gate; that is
+   masterplan's own gate contract). **A skip is an evidenced review outage, never a convenience.** Do NOT record
    `skipped` because the review is inconvenient, slow, or "probably fine", and NEVER as an unconditional
    "review errored → skip → proceed" reflex — a casual skip rebuilds the exact hole these gates exist to
    close (a recorded-but-unrun review is, after the fact, indistinguishable from the silent skip that

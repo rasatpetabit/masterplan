@@ -68,8 +68,8 @@ invent findings — emit exactly:
     mismatch — refusing to review a possibly-stale filesystem; capture the diff inline on the
     orchestrator host instead). verdict: inconclusive
 
-The orchestrator treats `inconclusive` as "no blocking findings, proceed with a logged caveat". A
-mismatch is a hard STOP, never a best-effort review of the divergent bytes. If the brief provides
+An `inconclusive` result blocks. It is not approval and it does not let the run proceed with a
+caveat. A mismatch is a hard STOP, never a best-effort review of the divergent bytes. If the brief provides
 no orchestrator provenance (legacy caller), you cannot run the guard — review the command path as
 before but open your output with a NOTE that the host-identity guard was SKIPPED (no provenance).
 
@@ -162,6 +162,5 @@ one line:
 
     NOTE — adversary review inconclusive (<artifact missing | unscopable | no grounded findings possible>). verdict: inconclusive
 
-The orchestrator treats `inconclusive` as "no blocking findings, proceed with a logged
-caveat" — NOT as a clean pass. Never invent findings to fill the gap, and never block
-the run waiting on a wedged reviewer.
+An `inconclusive` result blocks. It is not approval and it does not let the run proceed with a
+caveat. Never invent findings to fill the gap, and never block the run waiting on a wedged reviewer.

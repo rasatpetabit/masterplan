@@ -4,6 +4,16 @@
 
 **Implemented:** 2026-08-07 (see commits and corresponding [plan doc](docs/masterplan/.implemented-plan-archive/2026-08-07-centralized-wave-review.md))
 
+**Note (2026-12-03):** The "Review payload" decision stands: one whole-repository
+payload. A task-scoped payload was designed and reviewed on 2026-12-03 and
+deferred. The review found four holes: relative and absolute spellings of one path
+are not treated as the same declaration, so a shared file could be left out of both
+artifacts; a mixed batch could record a task done while a same-wave task it depends
+on was still blocked; a blocking review is durable for those bytes, so a later
+receipt for the same hash could not approve it; and refusing a contradictory receipt
+inside the stored-event reader would change how events from an earlier release are
+read.
+
 ## Purpose
 
 Masterplan currently owns a second adversarial review implementation inside `lib/dispatch-wave.mjs`: it captures diffs, segments large payloads, invokes `agent-dispatch review`, maps verdicts into a masterplan-only vocabulary, formats findings, and manages partial-review failure. Agent-dispatch now owns the canonical review module and structured findings contract. Masterplan should become a caller and durable recorder of that module rather than maintain a parallel implementation.

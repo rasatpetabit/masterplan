@@ -5,6 +5,7 @@ import path from 'node:path';
 import { describe, it, after } from 'node:test';
 import {
   projectReviewRecord,
+  readEligibleTaskReviewEvent,
   reviewCompletedTasks,
   taskReviewBlocksWave,
 } from '../lib/task-review.mjs';
@@ -263,3 +264,40 @@ for (const episode_subject of [undefined, 'old-episode', 'new-episode']) {
     assert.equal(JSON.stringify(response), before, 'never overwrite supplied echo');
   });
 }
+
+it('review contract: a stored rework with no findings still reads as rework', () => {
+  const sha = 'c'.repeat(64);
+  const event = {
+    type: 'task_adversary_review', ts: '2020-01-01T00:00:00.000Z', summary: 'stored rework', note: 'stored rework',
+    data: { run: 'run-1', task: 7, sha, count: 0, base: 'base', review: {
+      verdict: 'rework', findings: [], blocking_findings: [], summary: 'stored rework', harness: healthy,
+    } },
+  };
+  const prior = readEligibleTaskReviewEvent(`${JSON.stringify(event)}\n`,
+    { run: 'run-1', task: 7, sha }, { current: { ok: true, identity: { legacy: true, goals_hash: null } } });
+  assert.equal(prior.present, true);
+  assert.equal(prior.review.verdict, 'rework');
+  assert.deepEqual(prior.review.blocking_findings, []);
+  assert.equal(projectReviewRecord({ final_verdict: 'rework', findings: [], blocking_findings: [],
+    summary: 'stored rework', harness: healthy }).verdict, 'rework');
+});
+
+it('review contract: a fleet receipt maps onto the canonical record and an unknown disposition is malformed', async () => {
+  const dir = mkdtempTracked(path.join(os.tmpdir(), 'mp-task-review-fleet-'));
+  const statePath = path.join(dir, 'state.yml');
+  fs.writeFileSync(statePath, 'schema_version: 9.0.0\n');
+  const item = (id, sha) => ({ task_id: id, digest: { task_id: id, status: 'done' }, review_input: reviewInput(sha) });
+  const out = await reviewCompletedTasks({
+    statePath, runId: 'run-1', wave: 2, baseSha: 'base', now: 1000,
+    items: [item(1, 'd'.repeat(64)), item(2, 'e'.repeat(64))],
+    callReview: async (args) => args.job_id.includes('-t1-')
+      ? { disposition: 'accept', blockers: [], advisories: [{ summary: 'naming' }], summary: 'accepted', harness: healthy }
+      : { disposition: 'pass', blockers: [], advisories: [], summary: 'no', harness: healthy },
+  });
+  assert.equal(out[0].review.verdict, 'approve');
+  assert.equal(out[0].review.findings[0].summary, 'naming');
+  assert.deepEqual(out[0].review.blocking_findings, []);
+  assert.equal(out[1].review.verdict, 'error');
+  assert.match(out[1].review.summary, /unknown disposition/);
+  assert.equal(taskReviewBlocksWave(out[1].review), true);
+});
