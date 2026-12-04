@@ -32,11 +32,20 @@ every `done` task:
 
 1. Capture the full edit-locus working diff (tracked + untracked; never scope-filtered).
 2. Bind identity as `run + task + sha256(exact payload)`.
-3. Run the harness-native adversary review once — the `run_native_reviews` seam (or reuse a
-   completed structured event for the same key).
+3. Run the harness-native adversary review through `run_native_reviews` (or reuse a completed
+   structured event for the same key). If a call returns no usable receipt, retry that review call
+   under the host's rules before submitting the batch; do not retry implementation or reviews
+   already held. Submit an `error` receipt only when a usable review cannot be obtained; it stops
+   the run.
 4. Project the harness review record into the compact canonical shape:
    `verdict ∈ { approve, rework, reject, error }` plus findings and harness metadata.
+   On a newly submitted receipt, `approve` with blocking findings and `rework` with
+   none are malformed and block; `reject` with none stays valid. The fleet reviewer shape
+   (`disposition`, `blockers[]`, `advisories[]`) is not accepted at this boundary: a receipt
+   without `final_verdict` is malformed. Stored reviews are read as they were before.
 5. Persist before `recordWaveResult`.
+
+A submitted `review` that is not an object counts as no review.
 
 Wave-completion mapping (`recordWaveResult`):
 
@@ -46,9 +55,23 @@ Wave-completion mapping (`recordWaveResult`):
 - Incomplete harness coverage (degraded, timed out, stalled, deadline exceeded, unreviewed
   regions, extraction degradation) → block even if a contradictory `approve` appears.
 
-**A mandatory execution-review failure blocks the wave gate.** The orchestrator already routes a
-non-empty `blocking_reviews[]` through `AskUserQuestion` and must not silently continue. Failed
-reviews never satisfy re-entry; the next attempt re-invokes the native review.
+**A mandatory execution-review failure blocks its task.** In ordinary recording, `mp` returns
+`rework_blocked_tasks` only when every blocking review is a completed `rework` or `reject` from
+an available reviewer with complete coverage and a receipt named in the recording's audit.
+Rework the named tasks and redispatch only those. Surface a finding that persists after an attempted
+fix, along with that fix, instead of starting another rework. `mp` returns `ask:'blocking-reviews'`
+when a block has no usable review, has incomplete coverage, or lacks a recorded receipt. Every
+blocking review in a wave without review lacks a receipt. A re-driven stored result follows the
+same rule; it can select a durable receipt if review is enabled. The ask also covers refused
+partial recording, a standing block on unchanged bytes, and committed-recovery rework. Honour the
+ask whether the recorder returns it immediately or `mp continue` replays it. Do not advance past
+it. Skipped reviews never satisfy re-entry.
+
+When any entry in an ordinary ask fails the applicable checks, all entries carry `usable`:
+`false` names a missing requirement in the reason; `true` means blocked by findings. The label
+checks verdict, reviewer availability, coverage, and receipt in a submitted recording. A standing
+review already has a receipt, and a fresh review shown alongside it by the native review seam is
+labelled without requiring a receipt, since that response does not record it.
 
 Review remains read-only: it never implements a task and never commits. Implementation stays
 inline. D6 still reverts undeclared writes after review, independent of review approval.
@@ -65,8 +88,10 @@ The `mp record-result` seam is two-phase, harness-native:
 - **Phase A** — `mp record-result --result-file=...` without reviews runs `reviewNativeResult`,
   which freezes each done task's `review_input` (edit-locus diff + sha), and returns
   `{op:'run_native_reviews', pending_reviews:[...]}` — one adversary-class descriptor per
-  unreviewed task (breaker role, frontier lane; adversarial panel for cross-vendor coverage). At
-  this point **nothing is recorded yet**.
+  unreviewed task (breaker role, adversarial panel for cross-vendor coverage). `artifact_file`
+  contains the exact bytes for `diff_sha`. For ordinary attempts, `already_issued` identifies
+  the first issued hash, and `prior_blocking_findings` supplies earlier recorded blockers.
+  At this point **no result is recorded yet**.
 - **Phase B** — the orchestrator runs those descriptors with its harness-native subagent API and
   re-calls `mp record-result --result-file=... --reviews-file=<task_id → review record JSON>`.
   The provided review records ingest through the same centralized projection

@@ -36,6 +36,25 @@ const CARVE_OUT = slice('**Carve-out marker.**', '**Turn-close routing', 'the §
 const TERMINATOR = slice('**Turn-close routing', '## 2e — Worktree locus model', 'the §2d turn-close routing paragraph');
 const TURN_CLOSE_4 = slice('A turn that finished useful work but hit no gate', 'Otherwise close cleanly.', 'the §4 turn-close paragraph');
 
+test('execution review records the batch before edits and keys the stop-set to mp ops', () => {
+  const completion = flat(slice('## 2a —', '### Active-wave plan amendments', 'execution recording'));
+  const stops = flat(slice('**The COMPLETE stop-set**', '**Explicitly forbidden**', 'the §2d stop-set'));
+  assert.match(completion, /submit the whole review batch, including blocking receipts, before editing/i);
+  assert.match(completion, /op:'rework_blocked_tasks'.*does not advance the wave/);
+  assert.match(stops, /ask:'blocking-reviews'/);
+  assert.doesNotMatch(stops, /a `blocking` review verdict/);
+});
+
+test('execution review hands off the verified artifact without recapturing the diff', () => {
+  const step = flat(slice('1. **Record.**', '2. **Act on the returned JSON.**', 'the §2a record step'));
+  assert.match(step, /inline diff text or the file named `artifact_file`/);
+  assert.match(step, /verify that the bytes hash to `diff_sha`/i);
+  assert.match(step, /reviewer can read files, have it read that file/);
+  assert.match(step, /cannot read the path, supply the verified file contents inline/);
+  assert.match(step, /missing artifact is unavailable, never a fabricated diff/);
+  assert.match(step, /Never recapture the diff/);
+});
+
 test('the §2d carve-out paragraph exists and still teaches the literal marker token', () => {
   assert.ok(flat(CARVE_OUT).includes('**`<mp-autoprogress>`**'), 'the marker token itself must stay taught');
   assert.ok(flat(CARVE_OUT).includes('auq-guard.sh'), 'the global Stop guard the marker stands down must stay named');
@@ -104,4 +123,18 @@ test('the §2d turn-close terminator and §4 carry the same live-handoff conditi
   assert.ok(text4.includes('`stop wait`'), '§4 must name the stop-wait case');
   assert.ok(text4.includes('execute the next op in the same turn instead'), '§4 must keep the same-turn obligation');
   assert.ok(text4.includes('Reserve the AUQ for the genuine stop-set'), '§4 must keep reserving the AUQ for the stop-set');
+});
+
+test('review flow fix: execution failures retain the pending marker and recover only unfinished tasks', () => {
+  const failed = flat(slice("- `failed[]` non-empty", "- `op:'rework_blocked_tasks'`", 'the §2a failed[] bullet'));
+  assert.match(failed, /Failed\/blocked tasks stay `pending` with the marker intact; `next` is `recover_wave` for only the unfinished tasks/);
+});
+
+test('review flow fix: both rework and the stop-set surface a persistent defect and the attempted fix', () => {
+  const rework = flat(slice("- `op:'rework_blocked_tasks'`", "- `outcome:'scope-amended-after-launch'`", 'the §2a rework bullet'));
+  const stops = flat(slice('**The COMPLETE stop-set**', '**Explicitly forbidden**', 'the §2d stop-set'));
+  for (const [section, text] of [['§2a', rework], ['§2d', stops]]) {
+    assert.match(text, /same defect persists after a rework.*surface the finding and the attempted fix to the operator instead of starting another rework/i, section);
+    assert.match(text, /newly found defect is not a recurrence/i, section);
+  }
 });

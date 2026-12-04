@@ -130,8 +130,10 @@ A missing or errored digest synthesises a `failed` record — the task is never 
 **Review (config-gated):** for each `done` task, masterplan captures the full edit-locus working
 diff, binds it with `payload_sha = sha256(diff)`, and either reuses a completed `run+task+sha`
 event or runs the native review seam (`run_native_reviews` — adversary-class descriptors the
-orchestrator executes harness-natively, ingested via `--reviews-file`). The harness review record
-is projected by `lib/task-review.mjs` into the **canonical** shape:
+orchestrator executes harness-natively with the exact bytes in `artifact_file`, ingested via
+`--reviews-file`). For an ordinary attempt, `already_issued` identifies the original issued hash
+for receipt reuse; `prior_blocking_findings` supplies earlier recorded findings on reworked tasks.
+The harness review record is projected by `lib/task-review.mjs` into the **canonical** shape:
 
 ```json
 {
@@ -147,6 +149,12 @@ is projected by `lib/task-review.mjs` into the **canonical** shape:
 }
 ```
 
+A newly submitted receipt is checked before that projection. `approve` with blocking
+findings, and `rework` with none, are malformed: the review blocks and the task is not
+recorded. `reject` with no blocking findings stays valid. The fleet reviewer shape
+(`disposition`, `blockers[]`, `advisories[]`) is not accepted at this boundary: a receipt
+without `final_verdict` is malformed. Stored events are not put through this check.
+
 `recordWaveResult` consumes that projection only (never prose). Wave-gate mapping:
 
 | Projection | `blocking_reviews[]` |
@@ -156,9 +164,24 @@ is projected by `lib/task-review.mjs` into the **canonical** shape:
 | `error` | task + failure reason |
 | incomplete harness coverage (degraded, timed out, stalled, deadline exceeded, unreviewed regions, extraction degraded) | treated as blocking even if a contradictory `approve` appears |
 
-A non-empty `blocking_reviews[]` is the same-turn fail-closed wave gate: the orchestrator surfaces
-it via `AskUserQuestion` and does not silently continue. A mandatory review failure never
-satisfies re-entry.
+A blocking review never records its task done. For ordinary recording, `mp` returns
+`rework_blocked_tasks` only when every blocking review is a completed `rework` or `reject` from
+an available reviewer, with complete coverage and a receipt named in the recording's audit.
+The orchestrator reworks the named pending tasks and redispatches only those. `mp` returns
+`ask:'blocking-reviews'` for a block without a usable review, with incomplete coverage, or without
+a recorded receipt, and for refused partial recording, standing blocks on unchanged bytes, or
+committed-recovery rework. Every blocking review in a wave without review lacks a receipt.
+A re-driven stored result follows the same rule and can select a durable receipt when review is
+enabled. The sequencer honours the ask immediately or when `mp continue` replays it.
+
+When any entry in an ordinary ask fails its applicable checks, all entries carry a `usable`
+label. `usable: false` means the reason names the missing requirement; `usable: true` means the
+task is blocked by findings. The standing-block response from the native review seam checks
+verdict, reviewer availability, and coverage: standing reviews already have receipts, and the
+response does not record fresh ones. If a review call returned no usable receipt, retry only that
+call under the host's rules before submitting the batch. Keep the implementation and reviews
+already held. Submit an `error` receipt only if a usable review cannot be obtained; that stops
+the run. A skipped review never satisfies re-entry.
 
 Legacy events without `data.review` still re-drive conservatively (pre-centralization verdict
 prose is mapped only at the reader seam). New events are never interpreted from prose.

@@ -398,6 +398,7 @@ for (const mixed of [true, false]) {
     assert.deepEqual(recorded, mixed ? [1] : []);
     assert.deepEqual(review_rework, [tasks.at(-1).id]);
     assert.equal(blocking_reviews[0].id, tasks.at(-1).id);
+    assert.equal(blocking_reviews[0].usable, false);
     assert.deepEqual(res.record.record_outcome.review_rework, review_rework);
     assert.deepEqual(res.record.record_outcome.blocking_reviews, blocking_reviews);
     // Exercise replay of the historical event without re-evaluating the review.
@@ -407,9 +408,45 @@ for (const mixed of [true, false]) {
     const recovered = await fx.redrive();
     assert.deepEqual(recovered.record_result, { outcome: 'already-finalized', recorded, failed: [], cleared: false });
     assert.deepEqual(recovered.record.record_outcome.review_rework, review_rework);
-    assert.deepEqual(recovered.record.record_outcome.blocking_reviews, blocking_reviews);
+    const audit = readEvents(fx.bundleDir).findLast(({ type }) => type === 'wave_recorded');
+    assert.deepEqual(recovered.record.record_outcome.blocking_reviews, audit.blocking_reviews);
+    assert.deepEqual(recovered.record.record_outcome.blocking_reviews,
+      blocking_reviews.map(({ usable, ...entry }) => entry));
   });
 }
+
+test('partial recording: re-drive copies only the new refusal reason into the dispatch record', async () => {
+  const tasks = [1, 2].map(id => ({ id, status: 'pending', wave: 1, files: [`src/${id}.txt`] }));
+  const fx = redriveFixture('dw-redrive-dependency', tasks);
+  launchViaContinue(fx);
+  const planFile = path.join(fx.bundleDir, 'plan.index.json');
+  const plan = JSON.parse(fs.readFileSync(planFile, 'utf8'));
+  plan.tasks[1].deps = [1];
+  fs.writeFileSync(planFile, JSON.stringify(plan));
+  const wt = readState(fx.statePath).worktree;
+  tasks.forEach(({ id, files: [file] }) => write(wt, file, `candidate ${id}\n`));
+  fx.existing.result.tasks = [
+    { task_id: 1, digest: workerDigest(1), review: { verdict: 'blocking', findings: 'fix prerequisite' } },
+    { task_id: 2, digest: workerDigest(2), review: { verdict: 'clean' } },
+  ];
+  fx.save();
+  const dispatch = readWaveDispatchRecord(fx.bundleDir, 1);
+  const eventsFile = path.join(fx.bundleDir, 'events.jsonl');
+  const snapshot = () => ({ state: fs.readFileSync(fx.statePath),
+    events: fs.existsSync(eventsFile) ? fs.readFileSync(eventsFile) : null,
+    heads: [fx.MAIN, wt].map(repo => git(repo, 'rev-parse', 'HEAD')) });
+  const before = snapshot();
+  const out = await fx.redrive();
+  assert.equal(out.redrove_record, true);
+  assert.equal(out.record_result.ask, 'blocking-reviews');
+  assert.deepEqual(out.record_result.dependency_links, [{ task_id: 2, depends_on: 1 }]);
+  assert.deepEqual(snapshot(), before);
+  const stored = readWaveDispatchRecord(fx.bundleDir, 1);
+  const { reason, ...record_error } = stored.record_error;
+  assert.deepEqual({ ...stored, record_error }, { ...dispatch, record_error: { outcome: 'partial-recording-refused' } });
+  assert.equal(reason, out.record_result.reason);
+  assert.match(reason, /^Task 1 has a blocking review with no recorded receipt\. Wave 1 has same-wave dependencies/);
+});
 
 test('no pending tasks in the wave → no dispatch (nothing to do)', async () => {
   const fx = makeFixture({

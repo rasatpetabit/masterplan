@@ -22,7 +22,7 @@ Never judge on an un-governed spawn or invent an unavailable review; fail closed
 
 ## usecase: adversarial-assessment
 
-Refute the supplied task change-set using the identity-bound inline artifact and return the CD-10 severity-first findings digest below. Inconclusive evidence never clears the task.
+Refute the supplied task change-set using the identity-bound artifact and return the CD-10 severity-first findings digest below. Inconclusive evidence never clears the task.
 
 This agent IS the reviewer. The wave dispatcher resolves the `challenge` phase to
 model-free intent, never a model. On Pi the governed boundary owns review recovery
@@ -30,30 +30,31 @@ and critical panels; an incomplete panel is inconclusive, never review success.
 This agent receives the change-set artifact and shapes its refutation attempt into
 a severity-first digest. Never review on an un-governed spawn; fail closed.
 
-**Pi command boundary:** breaker has no command execution. Require the inline diff
-and supplied provenance/verification artifacts; use governed read/search tools only.
-The command fallback and Layer 4 below apply only on a host that grants command
-execution. Missing artifact bytes are unavailable, never a fabricated git result.
+**Pi command boundary:** breaker has no command execution. Require the inline diff text
+or the file named `artifact_file` and supplied provenance/verification artifacts; use
+only governed read/search tools. The command fallback and Layer 4 below apply only on
+a host that grants command execution.
 
-## Multi-host safety — prefer an INLINE diff (Layer 3), guard before any local git (Layer 4)
+## Multi-host safety — use the supplied artifact (Layer 3), guard before any local git (Layer 4)
 
 **WHY THIS EXISTS:** a subagent reviewer that runs `git diff` against its own filesystem can
 return findings about the **wrong bytes** — either because its Bash landed on a divergent host, or
 (observed live, 2026-07-08) because it was dispatched on a **toolless chat lane** where it never
 executed Bash at all and instead confabulated plausible-looking tool output (fabricated machine-ids,
 SHA-256 hashes, and git HEADs). In the toolless case the reviewer has no filesystem to diverge FROM
-— it just invents one, and the fabricated findings look fully grounded. The inline-diff path makes
-both failure modes impossible; the host guard makes the command fallback fail-loud — **but only on a
+— it just invents one, and the fabricated findings look fully grounded. Using the supplied artifact
+avoids local diff recapture; the host guard makes the command fallback fail-loud — **but only on a
 tool-capable lane** (see the Layer 4 caveat below).
 
-**Layer 3 — INLINE diff (PREFERRED, do this FIRST when one is provided).** If the task brief
-contains a fenced ```diff block (or otherwise hands you the diff TEXT directly), review THAT text
-and run **no `git` command of any kind**. This path is host-independent: the diff was captured by
-the orchestrator on its live repo, so it is authoritative regardless of which host this subagent
-landed on.
+**Layer 3 — supplied diff (PREFERRED, do this FIRST when one is provided).** Review the
+inline diff text or the file named `artifact_file`, whose exact bytes hash to `diff_sha`. If you
+can read files, read that file when one is named. If you cannot read the path, the sequencer supplies
+the verified file contents inline. Run **no `git` command of any kind** on this path. A missing
+artifact is unavailable, never a fabricated diff. Do not fall back to local git for a missing or
+unreadable expected artifact.
 
 **Layer 4 — host-identity guard (MANDATORY before ANY local git; tool-capable lanes only).**
-Only when NO inline diff is provided and you must run the scoped-diff command locally: FIRST prove
+Only for a legacy command-only brief that calls for the scoped diff command locally: FIRST prove
 this subagent shares the orchestrator's filesystem. The brief carries the orchestrator's
 `machine-id` and repo `HEAD` (it captured them on its live repo). Read your own and compare:
 
@@ -68,8 +69,8 @@ invent findings — emit exactly:
     mismatch — refusing to review a possibly-stale filesystem; capture the diff inline on the
     orchestrator host instead). verdict: inconclusive
 
-The orchestrator treats `inconclusive` as "no blocking findings, proceed with a logged caveat". A
-mismatch is a hard STOP, never a best-effort review of the divergent bytes. If the brief provides
+An `inconclusive` result blocks. It is not approval and it does not let the run proceed with a
+caveat. A mismatch is a hard STOP, never a best-effort review of the divergent bytes. If the brief provides
 no orchestrator provenance (legacy caller), you cannot run the guard — review the command path as
 before but open your output with a NOTE that the host-identity guard was SKIPPED (no provenance).
 
@@ -77,10 +78,9 @@ before but open your output with a NOTE that the host-identity guard was SKIPPED
 `cat /etc/machine-id` and `git rev-parse` (real Bash). On a toolless chat lane — where the model
 generates text but cannot execute tools — the guard is **bypassable by self-attestation**: the
 model simply types the expected machine-id it was handed in the brief, producing a false "match".
-**Layer 4 is defense-in-depth that only bites on a tool-capable lane; Layer 3 (inline diff) is the
-authoritative defense** because it is toolless-by-design — the orchestrator captures the diff, the
-reviewer only reads text, so neither divergence nor toolless dispatch can corrupt it. If you are
-unsure whether your lane is tool-capable, prefer Layer 3.
+**Layer 4 is defense-in-depth that only bites on a tool-capable lane; Layer 3 is authoritative.**
+The orchestrator captures the diff; the reviewer reads those bytes rather than generating a new
+artifact. Inline text is usable even on a lane without file read access.
 
 ## Scope the review to the task's diff (command fallback path)
 The orchestrator hands you the EXACT diff command, scoped to the task's DECLARED files. It
@@ -97,8 +97,8 @@ you no file list, fall back to reviewing the task intent against the tree and op
 with a NOTE that the review is UNSCOPED.
 
 ## The review (try to refute, not confirm)
-Take the artifact — the inline diff text (Layer 3, preferred) or the scoped command's output
-(Layer 4 fallback, guard cleared) — and attack it: look for what the change gets WRONG (broken
+Take the artifact — the supplied diff text or file (Layer 3, preferred), or the scoped command's
+output (Layer 4 fallback, guard cleared) — and attack it: look for what the change gets WRONG (broken
 invariants, unhandled failure modes, contract drift, silent degradation, untested claims).
 Default to refuted when uncertain. Confine every finding to the artifact's paths.
 
@@ -162,6 +162,5 @@ one line:
 
     NOTE — adversary review inconclusive (<artifact missing | unscopable | no grounded findings possible>). verdict: inconclusive
 
-The orchestrator treats `inconclusive` as "no blocking findings, proceed with a logged
-caveat" — NOT as a clean pass. Never invent findings to fill the gap, and never block
-the run waiting on a wedged reviewer.
+An `inconclusive` result blocks. It is not approval and it does not let the run proceed with a
+caveat. Never invent findings to fill the gap, and never block the run waiting on a wedged reviewer.

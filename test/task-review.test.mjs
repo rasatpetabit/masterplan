@@ -4,7 +4,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it, after } from 'node:test';
 import {
+  canonicalizeSubmittedReview,
   projectReviewRecord,
+  readEligibleTaskReviewEvent,
   reviewCompletedTasks,
   taskReviewBlocksWave,
 } from '../lib/task-review.mjs';
@@ -62,6 +64,17 @@ describe('projectReviewRecord', () => {
 describe('taskReviewBlocksWave', () => {
   it('allows only a healthy approve', () => {
     assert.equal(taskReviewBlocksWave(projectReviewRecord(record('approve'))), false);
+  });
+
+  it('preserves raw harness values and short-circuits before reading coverage', () => {
+    assert.equal(taskReviewBlocksWave({ verdict: 'approve', harness: {} }), undefined);
+    assert.equal(taskReviewBlocksWave({ verdict: 'approve', harness: null }), true);
+    const degraded = { degraded: 'degraded', get timed_out() { assert.fail('read a later harness condition'); } };
+    assert.equal(taskReviewBlocksWave({ verdict: 'approve', harness: degraded }), 'degraded');
+    for (const review of [{ verdict: 'reject' }, { verdict: 'approve', reviewer_unavailable: true }]) {
+      Object.defineProperty(review, 'harness', { get() { assert.fail('read the harness after an early refusal'); } });
+      assert.equal(taskReviewBlocksWave(review), true);
+    }
   });
 
   for (const verdict of ['rework', 'reject', 'error']) {
@@ -263,3 +276,55 @@ for (const episode_subject of [undefined, 'old-episode', 'new-episode']) {
     assert.equal(JSON.stringify(response), before, 'never overwrite supplied echo');
   });
 }
+
+it('review contract: a stored rework with no findings still reads as rework', () => {
+  const sha = 'c'.repeat(64);
+  const event = {
+    type: 'task_adversary_review', ts: '2020-01-01T00:00:00.000Z', summary: 'stored rework', note: 'stored rework',
+    data: { run: 'run-1', task: 7, sha, count: 0, base: 'base', review: {
+      verdict: 'rework', findings: [], blocking_findings: [], summary: 'stored rework', harness: healthy,
+    } },
+  };
+  const prior = readEligibleTaskReviewEvent(`${JSON.stringify(event)}\n`,
+    { run: 'run-1', task: 7, sha }, { current: { ok: true, identity: { legacy: true, goals_hash: null } } });
+  assert.equal(prior.present, true);
+  assert.equal(prior.review.verdict, 'rework');
+  assert.deepEqual(prior.review.blocking_findings, []);
+  assert.equal(projectReviewRecord({ final_verdict: 'rework', findings: [], blocking_findings: [],
+    summary: 'stored rework', harness: healthy }).verdict, 'rework');
+});
+
+it('review flow rescope: only the two contradictory canonical submissions change the projection', () => {
+  const finding = { summary: 'explain the defect' };
+  const fields = {
+    final_verdict: [undefined, 'approve', 'rework', 'reject', 'error', 'bogus'],
+    blocking_findings: [undefined, [], [finding], 'a blocker', finding],
+    findings: [undefined, [], [finding], 'a finding'],
+    disposition: [undefined, 'accept', 'revise', 'reject', 'inconclusive', 'bogus'],
+    blockers: [undefined, [], [finding], 'a fleet blocker'],
+    advisories: [undefined, [], [finding]],
+  };
+  const receipts = Object.entries(fields).reduce((grid, [key, values]) =>
+    grid.flatMap((r) => values.map((value) => value === undefined ? r : { ...r, [key]: value })), [{ harness: healthy }]);
+  assert.equal(receipts.length, 8640);
+  let approved = false;
+  let reworkWithFinding = false;
+  for (const r of receipts) {
+    const example = JSON.stringify(r);
+    const before = projectReviewRecord(r);
+    const submitted = canonicalizeSubmittedReview(Object.freeze(r));
+    const after = projectReviewRecord(submitted);
+    const count = Array.isArray(r.blocking_findings) ? r.blocking_findings.length : null;
+    if ((r.final_verdict === 'approve' && count > 0) || (r.final_verdict === 'rework' && count === 0)) {
+      assert.equal(after.verdict, 'error', example);
+      assert.equal(taskReviewBlocksWave(after), true, example);
+    } else {
+      assert.deepEqual(after, before, example);
+      assert.equal(submitted, r, example);
+    }
+    approved ||= !taskReviewBlocksWave(after);
+    reworkWithFinding ||= after.verdict === 'rework' && after.blocking_findings[0]?.summary === finding.summary;
+  }
+  assert.ok(approved, 'the grid must allow a healthy approval');
+  assert.ok(reworkWithFinding, 'the grid must preserve a rework finding');
+});
