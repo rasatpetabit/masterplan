@@ -85,6 +85,22 @@ test('a MAIN reached through a symlink is recognized while loc.repo stays logica
     assert.equal(loc.rel, rel);
   }
   assert.deepEqual(canonicalizeScopePaths([path.join(link, rel), mainAbs], opts), [rel, rel]);
+
+  // Umbrella siblings reached through a symlinked MAIN also keep their relative namespace and collide.
+  const linkSibAbs = path.join(link, 'sib/a.txt');
+  const physSibAbs = path.join(fx.MAIN, 'sib/a.txt');
+  for (const file of [linkSibAbs, physSibAbs, 'sib/a.txt']) {
+    const loc = resolveFileLocus(file, opts);
+    assert.equal(loc.siblingName, 'sib');
+    assert.equal(loc.siblingMain, path.join(link, 'sib'));
+    assert.equal(loc.rel, 'a.txt');
+  }
+  assert.deepEqual(canonicalizeScopePaths([linkSibAbs, physSibAbs, 'sib/a.txt'], opts),
+    ['sib/a.txt', 'sib/a.txt', 'sib/a.txt']);
+  assert.deepEqual(
+    checkWaveDisjoint([{ id: 1, files: ['sib/a.txt'] }, { id: 2, files: [linkSibAbs] }], { loci: opts }),
+    { ok: false, conflicts: [{ a: 1, b: 2, shared: ['sib/a.txt', linkSibAbs] }] }
+  );
 });
 
 test('resolveComparisonLoci accepts { loci } or root fields and returns null without a root', () => {
