@@ -5,7 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [10.3.0] — 2026-12-07
+
+Reconciles masterplan with host/fleet policies while keeping standalone public installs self-contained; hardens task-review receipt contracts, embedded review validation, and same-wave path overlap detection; and aligns Pi agent registration, prompts, and joint integration tests with current `pi-subagents` and `hooks` runtimes.
+
+### Added
+
+- **Risk-sized reviews on configured hosts:** On hosts with a configured dispatch map, `mp record-gate-review --status=not-needed --reason="<risk rationale>"` (spec/plan gates), `mp finish-step --review-not-needed --review-reason="<risk rationale>"` (finish gate), and wave `stakes: "none"` let low-risk work proceed with an audited, hash/HEAD-bound risk-sizing record that re-arms automatically on edits and is refused on unconfigured standalone hosts, on critical stakes, or after a non-approving review at the same HEAD. Standalone users without a host policy keep built-in per-gate reviews.
+- **Explicit owner approval stops:** Spec and plan gates keep explicit durable owner approval stops (`spec_approval` / `plan_approval` via `mp open-gate` / `mp clear-gate`), distinct from adversary review gates.
+- **Planning alias verifier opt-out:** `bin/register-pi-agents.mjs` emits `verifierContract: false` on the three `preset: judge` planning aliases (`mp-planner`, `mp-spec-decomposer`, `mp-subsystem-planner`) so Pi's governed boundary does not coerce planning outputs into review-verdict schemas, while all five `preset: breaker` reviewers retain read-only governed enforcement and default verifier contracts.
 
 ### Changed
 
@@ -14,6 +22,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Recording still asks when a dependency prevents partial recording, when a task submitted as done returns unchanged after a previously recorded block, or when the block is committed recovery. A fresh block does not trigger the unchanged-artifact ask, and waived or blocked tasks do not prevent a dependent wave from recording its remaining approvals together.
 - In a review-enabled wave, a task is recorded done only on a resolved approval. A submitted `review` that is not an object counts as no review. Re-driving a stored result whose review did not complete now leaves that task pending and asks instead of recording it.
 - Newly submitted task reviews use one contract. An approval that still carries blocking findings, or a rework with none, is refused and the task stays unrecorded. A receipt without `final_verdict` is malformed, as before. Reviews already stored by an earlier release read as they did before.
+- **Pi prompt and dispatch alignment:** Replaced retired Pi `usecase: 'plan'` invocations with `taskClass: 'planned-execution'`, added `Re-review reason:` guidance for plan-gate re-reviews, documented the exact three-step gated deploy / `live_check --digest-file=<file>` sequence in `commands/masterplan.md` and `skills/masterplan/SKILL.md`, retired the live v10 bootstrap prompt, scrubbed stale hardcoded model names from tests, and re-targeted all six `npm run test:joint` integration tests (`DF-5`) to the live `pi-subagents` and `hooks` modules.
+
+### Fixed
+
+- **Same-wave relative vs absolute path overlap (`docs/known-issues.md` §3):** `checkWaveDisjoint`, `prepareWave`, `buildWaveLaunchContext`, `validatePlanIndex`, `mergePlanFragments`, `analyzePlanSerialization`, the CLI verbs (`prepare-wave`, `load-plan`, `merge-plan-fragments`, `validate-plan-index`), and `plan-index-schema` doctor checks now accept optional comparison loci (`resolveComparisonLoci`) and canonicalize paths once per entry point for overlap detection without rewriting emitted `tasks[].files`, `scope`, or handoff keys. Repo-root directories (`/repo/`, `/repo/.worktrees/<slug>/`) canonicalize to `./`, relative paths normalize backslashes and `.`/`..` before sibling detection, and symlinked `MAIN` checkouts (including umbrella siblings) match while keeping returned repo paths logical. *Migration note:* an in-flight bundle whose existing plan pairs a relative and an absolute spelling of one file in the same wave is now rejected fail-closed at `load-plan` / `prepare-wave` / `dispatch-wave`; re-wave the colliding tasks to resume.
+- **Embedded review inner-shape validation (`docs/known-issues.md` §4):** `authorizeRecording` in `lib/wave-commit.mjs` now validates embedded `verdict: 'approve'` objects (`validateEmbeddedApproval`), requiring `findings` and empty `blocking_findings` arrays plus a complete `harness` object with all five flags `false` and `regions_unreviewed === 0`. Malformed embedded approvals downgrade fail-closed to an `error` review so tasks stay pending and the operator is asked; non-approving verdicts and stored historical events keep prior behavior.
 
 ## [10.2.9] — 2026-11-30
 
