@@ -4,19 +4,25 @@ Findings raised against masterplan during real runs, recorded rather than fixed
 in place so the run that found them stayed on its own scope. Each entry names how
 it was hit, so a fix can be verified against the same path.
 
-## 1. The spec gate requires a review; the old "no review gate" citation is gone
+## 1. Spec gate review vs host risk-sizing policy
 
 **Hit during:** `hindsight-integration` run, spec gate, 2026-08-08.
 
-`enforceGateReview` blocks the spec -> plan transition until a cross-vendor
-adversarial review of the current spec artifacts is recorded. This entry used to
-quote a 2026-08-07 ruling, "Spec — no review gate", as current fleet policy. That
-sentence is not in current fleet policy. The spec gate's review requirement stands
-on masterplan's own gate contract, and this entry no longer treats the missing
-sentence as a conflict to resolve.
+`enforceGateReview` blocks the spec -> plan transition until either a
+cross-vendor adversarial review or, on a host with a configured dispatch map,
+an audited risk-sizing record is written at the current spec hash.
 
-Note the review itself was not wasted in that run — 19 findings were accepted
-into the frozen goals.
+**Resolved by the fleet-policy reconciliation:** on a host with a configured
+dispatch map (`MP_DISPATCH_MAP` or `~/.pi/workflows/dispatch-map.json`), a spec
+whose risk does not call for an independent review may record
+`mp record-gate-review --gate=spec --status=not-needed --reason="<rationale>"`
+(re-armed on artifact edits or schema-backed intent-identity drift, and never a
+substitute for a broken reviewer). Unconfigured standalone hosts keep
+masterplan's built-in spec review, and owner `spec_approval` remains mandatory
+at every autonomy level.
+
+Note the original review itself was not wasted in that run — 19 findings were
+accepted into the frozen goals.
 
 ## 2. Harness-native review output carries no timestamp
 
