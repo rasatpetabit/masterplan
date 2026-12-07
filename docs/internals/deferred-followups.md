@@ -104,7 +104,7 @@ failure-only results unrecorded and preserves review rework and blocking reviews
 when finalizing. See the DF-4 regressions in `test/dispatch-wave.test.mjs` and
 `test/dispatch-wave.native.test.mjs`.
 
-## DF-5 — Joint tests (`W=/srv/workflows`) target unmerged `routing R1` modules — **OPEN (external contract absent on `/srv/workflows` `master`)**
+## DF-5 — Joint tests (`W=/srv/workflows`) target unmerged `routing R1` modules — **RESOLVED (joint tests re-targeted to the live `master` modules)**
 
 **Finding (pre-existing on `origin/main`, verified 2026-11-24 against `/srv/workflows` `master` HEAD `6beaea0b8`):**
 Running `W=/srv/workflows npm run test:joint` fails 6 of 249 tests (243 pass / 6 fail):
@@ -116,4 +116,6 @@ Running `W=/srv/workflows npm run test:joint` fails 6 of 249 tests (243 pass / 6
 
 **Why deferred:** Resolving the gap requires a cross-repo decision on whether `/srv/workflows` `master` will land the C2/C4 `routing R1` interface or whether `masterplan`'s joint tests should be re-targeted to `master`'s actual dispatch/review-admission/receipt exports.
 
-**Resolution shape:** Once the target `/srv/workflows` contract is settled, either run `test:joint` against the checkout implementing C2/C4 or migrate the 6 joint tests (and `test/fixtures/task5-panel-integration.mjs`) to the supported `master` modules without weakening behavioral assertions.
+**Resolution (2026-12-07, against the workflows `master` HEAD `5873fbcb0`):** the 6 joint tests were migrated to the modules `master` actually ships. `test/register-pi-agents.test.mjs` drives `discoverAgentsAll`, `PRESETS`, `registerPresetAliases` + `createCoreModelResolver` (synthetic `workflow-map.json`) and `enforceGovernedRoleTools` / `buildPiArgs`; `test/fixtures/task5-panel-integration.mjs` drives `hooks/lib/review_admission.py` `check` with an isolated policy, state store and C1 map. The retired C4 section selection and C5 panel executor have no `master` counterpart, and `master`'s `DispatchReceiptV2` (`engine/shared/dispatch-receipt.ts`) is not a drop-in for the retired C3 receipt mutators, so those assertions were dropped rather than emulated; the live circuit's ceiling is an advisory, not a refusal, and the fixture asserts that. See `docs/development.md` § "C1 verification and service evidence".
+
+**Original resolution shape:** Once the target `/srv/workflows` contract is settled, either run `test:joint` against the checkout implementing C2/C4 or migrate the 6 joint tests (and `test/fixtures/task5-panel-integration.mjs`) to the supported `master` modules without weakening behavioral assertions.

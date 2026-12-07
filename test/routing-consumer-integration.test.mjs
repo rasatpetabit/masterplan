@@ -1,5 +1,7 @@
 // Installed-style source copies and synthetic runners only: no installer, Pi
 // process, provider request or production counter store participates in this test.
+// Review admission is the live $W hook (`hooks/lib/review_admission.py`), driven by
+// test/fixtures/task5-panel-integration.mjs against an isolated policy and store.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -16,9 +18,9 @@ const helper = fileURLToPath(new URL('./fixtures/task5-panel-integration.mjs', i
 function jointRoot() {
   const W = process.env.W;
   assert.ok(W && path.isAbsolute(W) && fs.statSync(W).isDirectory(), 'W must name the absolute existing joint integration checkout');
-  for (const rel of ['engine/standalone/resolve-dispatch.mjs', 'engine/runs/shared/review-admission.ts',
-    'engine/runs/shared/dispatch-receipt.ts'])
-    assert.ok(fs.existsSync(path.join(W, 'pi-subagents', rel)), `missing joint module: ${rel}`);
+  for (const rel of ['hooks/lib/review_admission.py', 'hooks/lib/rules/review_circuit_breaker.py',
+    'pi-subagents/engine/runs/shared/pi-args.ts', 'pi-subagents/engine/runs/shared/model-fallback.ts'])
+    assert.ok(fs.existsSync(path.join(W, rel)), `missing joint module: ${rel}`);
   return W;
 }
 function write(root, relative, bytes) {
@@ -55,7 +57,7 @@ function ceilingFromPolicy(env) {
   assert.ok(Number.isInteger(value) && value > 1, 'accepted test policy must supply the ceiling');
   return value;
 }
-function nativePanels(launches, ceiling, env) {
+function liveAdmission(launches, ceiling, env) {
   const W = jointRoot();
   const result = spawnSync(process.execPath, ['--import', 'tsx', helper], {
     cwd: path.join(W, 'pi-subagents'), env, encoding: 'utf8', timeout: 60000,
@@ -63,9 +65,15 @@ function nativePanels(launches, ceiling, env) {
   });
   assert.equal(result.status, 0, result.stderr + result.stdout);
   const summary = JSON.parse(result.stdout);
-  assert.deepEqual(summary, { admissions: ceiling, denials: 1, deniedChildren: 0,
-    complete: ceiling - 1, incomplete: 1, recoveryAttempts: 1, subject: launches[0].descriptor.subject });
-  console.log(`native C3/C5/C7: ${JSON.stringify(summary)}`);
+  assert.deepEqual(summary, expectedAdmissionSummary(ceiling, launches[0].descriptor.subject));
+  console.log(`live C7 admission: ${JSON.stringify(summary)}`);
+}
+// The helper's contract: one counter reaches ceiling + 1 rounds; every re-review
+// without a reason is denied before charging; same-launch re-admission is
+// idempotent; only the round past the ceiling carries the reassessment advisory.
+function expectedAdmissionSummary(ceiling, subject) {
+  return { rounds: ceiling + 1, admissions: ceiling + 1, idempotentReadmissions: ceiling + 1,
+    reasonDenials: ceiling, thresholdAdvisories: 1, children: ceiling + 1, deniedChildren: 0, subject };
 }
 function reviewerPolicy(index) {
   const map = structuredClone(fixture);
@@ -179,7 +187,7 @@ jointTest('installed-style configured and unconfigured entrypoints refresh inten
   }
 }));
 
-jointTest('installed-style task and committed-recovery producers reach native C5 and exhaust one persisted C7 episode', () => sandbox(async ({ root, load, env }) => {
+jointTest('installed-style task and committed-recovery producers reach live C7 admission and exhaust one persisted episode', () => sandbox(async ({ root, load, env }) => {
   const { writeState } = await load('lib/bundle.mjs');
   const { buildOwnerIdentity } = await load('lib/owner.mjs');
   const { continueRun } = await load('lib/continue.mjs');
@@ -214,10 +222,10 @@ jointTest('installed-style task and committed-recovery producers reach native C5
     if (i) { assert.equal(descriptor.subject, launches[0].descriptor.subject); assert.notEqual(descriptor.diff_sha, launches[i - 1].descriptor.diff_sha); }
     launches.push({ descriptor, head, attempt: i + 1, token, map: reviewerPolicy(i) });
   }
-  nativePanels(launches, ceiling, env);
+  liveAdmission(launches, ceiling, env);
 }));
 
-jointTest('installed-style finish producer reaches native C5 and exhausts its unchanged episode across changed heads and retries', () => sandbox(async ({ root, home, install, load, env }) => {
+jointTest('installed-style finish producer reaches live C7 admission and exhausts its unchanged episode across changed heads and retries', () => sandbox(async ({ root, home, install, load, env }) => {
   const { writeState, readState } = await load('lib/bundle.mjs');
   const { buildOwnerIdentity } = await load('lib/owner.mjs');
   const { acquireOwner } = await load('lib/owner-fs.mjs');
@@ -256,7 +264,7 @@ jointTest('installed-style finish producer reaches native C5 and exhausts its un
     launches.push({ descriptor: { ...descriptor, repo: descriptor.wt, diff_sha: createHash('sha256').update(diff).digest('hex') },
       head: descriptor.head, attempt: i + 1, token: `cutover-finish-${i}`, map: reviewerPolicy(i) });
   }
-  nativePanels(launches, ceiling, env);
+  liveAdmission(launches, ceiling, env);
   const mapPath = write(home, '.pi/workflows/dispatch-map.json', JSON.stringify(fixture));
   for (const configured of [true, false]) {
     if (!configured) fs.rmSync(mapPath);

@@ -172,11 +172,14 @@ test('unsubmitted legacy model or chain descriptors demand explicit migration', 
 
 const jointTest = (process.env.MASTERPLAN_STANDALONE_CI === '1' && !process.env.W) ? test.skip : test;
 
-jointTest('Task 8 panel coordinator integration: C7 isolated counters exhaust the same subject', async () => {
+jointTest('Task 8 C7 review admission integration: live hook counters exhaust the same subject', async () => {
   // Joint-checkout dependencies are deliberately external: never use installed
   // routing or silently skip when W is absent (plan 07's integration contract).
   const W = process.env.W;
   assert.ok(W && path.isAbsolute(W) && fs.statSync(W).isDirectory(), 'W must name the absolute joint integration checkout');
+  for (const rel of ['hooks/lib/review_admission.py', 'hooks/lib/rules/review_circuit_breaker.py',
+    'pi-subagents/engine/runs/shared/pi-args.ts', 'pi-subagents/engine/runs/shared/model-fallback.ts'])
+    assert.ok(fs.existsSync(path.join(W, rel)), `missing joint module: ${rel}`);
   const helper = new URL('./fixtures/task5-panel-integration.mjs', import.meta.url);
   const subagents = path.join(W, 'pi-subagents');
   const helperEnv = { ...process.env, PYTHONDONTWRITEBYTECODE: '1', TSX_DISABLE_CACHE: '1' };
@@ -223,14 +226,14 @@ jointTest('Task 8 panel coordinator integration: C7 isolated counters exhaust th
     cwd: subagents, env: helperEnv, input: JSON.stringify({ W, launches, ceiling, map: dispatchFixture }),
     encoding: 'utf8', timeout: 60000,
   }));
-  assert.equal(summary.admissions, ceiling);
-  assert.equal(summary.denials, 1);
-  assert.equal(summary.deniedChildren, 0);
-  assert.equal(summary.complete, ceiling - 1);
-  assert.equal(summary.incomplete, 1);
-  assert.equal(summary.recoveryAttempts, 1);
-  assert.equal(summary.subject, launches[0].descriptor.subject);
-  console.log(`C7 panel evidence: ${JSON.stringify(summary)}`);
+  // Same contract as test/routing-consumer-integration.test.mjs: one counter
+  // reaches ceiling + 1 rounds across both cwds; each reason-less re-review is
+  // denied before charging; re-admission is idempotent; only the round past the
+  // ceiling carries the live circuit's reassessment advisory.
+  assert.deepEqual(summary, { rounds: ceiling + 1, admissions: ceiling + 1, idempotentReadmissions: ceiling + 1,
+    reasonDenials: ceiling, thresholdAdvisories: 1, children: ceiling + 1, deniedChildren: 0,
+    subject: launches[0].descriptor.subject });
+  console.log(`C7 admission evidence: ${JSON.stringify(summary)}`);
 });
 
 test('the wave token rides in BOTH the label and the prompt (recovery greps for it)', () => {

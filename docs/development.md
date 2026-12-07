@@ -112,13 +112,22 @@ host-specific:
   etc.) using [`bin/register-pi-agents.mjs`](../bin/register-pi-agents.mjs).
   Source definitions omit model frontmatter; the registrar can still strip
   old model lines without resolving them. It preserves names, declared tools,
-  presets, distinct common briefs and C4 `## usecase: <name>` sections.
-  Dispatch-local preparation includes the common brief plus exactly the selected
-  operation. Missing sections or unsupported presets fail closed; never flatten
-  all operations. Breaker aliases get only the trusted governed read-only tools,
-  not source-declared bash/write tools, in foreground, background and workflow
-  paths; the boundary reports dropped declarations. Source/registered declarations
-  alone are not enforcement. Plan 05 owns preparation, not masterplan.
+  presets, distinct common briefs and C4 `## usecase: <name>` sections, and adds
+  `verifierContract: false` to the three `preset: judge` planning aliases only.
+  Governed preparation is owned by `pi-subagents`, not masterplan:
+  `discoverAgentsAll` (`subagents/src/agents/agents.ts`) reads `preset` and
+  `verifierContract`; `registerPresetAliases` and `createCoreModelResolver`
+  (`engine/standalone/runtime-routing.mjs`) resolve an alias through its preset
+  and an explicit task class, and an unserved class or unregistered alias fails
+  closed. The child receives the registered system prompt as written, so each
+  `mp-*` definition carries exactly one `## usecase:` section (its common brief
+  plus its single operation); never flatten several operations into one file.
+  Breaker aliases get only `GOVERNED_BREAKER_READ_ONLY_TOOLS` (`read`, `grep`,
+  `find`, `ls`), not source-declared bash/write tools:
+  `enforceGovernedRoleTools` inside `buildPiArgs`
+  (`engine/runs/shared/pi-args.ts`) is the single chokepoint for foreground and
+  background launches and reports the dropped declarations (`droppedTools`).
+  Source/registered declarations alone are not enforcement.
   Managed colon copies (`masterplan:mp-*`) are retired; write mode removes only
   managed leftovers and `--check` flags drift. Unmanaged copies stay untouched.
   Registration/delivery to real user paths is operator-gated; tests register only
@@ -131,9 +140,9 @@ On pi, call **bare** names with an explicit task class:
 `subagent({ agent: 'mp-spec-decomposer', taskClass: 'planned-execution' })`,
 with the brief stating the C4 `plan` operation. `pi-subagents` no longer accepts
 a `usecase` argument on `subagent`; the retired `usecase: 'plan'` form must not be
-used. A name-only call uses the judge preset's default operation (`decide`), which
-is not the decomposer's plan-only contract. Use this form for both initial
-decomposition and recovery re-dispatch.
+used. A name-only call resolves the judge preset's default class (`architecture`
+in the live roster), not the decomposer's planning class. Use this form for both
+initial decomposition and recovery re-dispatch.
 Colon alias files are no longer installed; CC-authored `masterplan:mp-*` names
 still resolve on Claude Code via the plugin loader. A host where
 `subagent({ action: 'list' })` shows no `mp-*` is a registration gap to fix
@@ -144,13 +153,34 @@ the *delegation* actually happened rather than being narrated into existence.
 
 ## C1 verification and service evidence
 
-Restore an absolute `W` naming the joint integration checkout for agent and full
-suite runs. `test/register-pi-agents.test.mjs` imports plan 05's
-`readGovernedBreakerTools()` and `prepareGovernedAgentForDispatch` beneath that
-root in a Node helper with cwd `$W/pi-subagents` and `--import tsx`; missing
-roots/exports fail rather than skip. Record `W` and `git -C "$W" rev-parse HEAD`
-with the test evidence. Run with disposable HOME seeded with synthetic C1,
-never with real host registration as a test shortcut.
+Restore an absolute `W` naming the joint integration checkout (the workflows
+repository holding `pi-subagents/` and `hooks/`) for agent and full suite runs:
+`W=<checkout> npm run test:joint`. Missing roots/exports fail rather than skip.
+Record `W` and `git -C "$W" rev-parse HEAD` with the test evidence.
+
+- `test/register-pi-agents.test.mjs` registers the eight `mp-*` agents into a
+  disposable directory and, in a Node helper with cwd `$W/pi-subagents` and
+  `--import tsx`, drives the live `discoverAgentsAll`, `PRESETS`,
+  `registerPresetAliases` + `createCoreModelResolver` (against a synthetic
+  pi-subagents routing map passed as an explicit `policyPath`), and
+  `enforceGovernedRoleTools` / `buildPiArgs`. It pins the documented decomposer
+  call above, `planned-execution` for the judge planners, `adversary` for the
+  breaker reviewers, read-only `--tools` with reported `droppedTools` for every
+  breaker alias, and `verifierContract: false` on the planners only.
+- `test/routing-consumer-integration.test.mjs` and
+  `test/dispatch-wave.native.test.mjs` feed real masterplan review descriptors
+  to `test/fixtures/task5-panel-integration.mjs`, which calls the live
+  `hooks/lib/review_admission.py` `check(payload, policy)` under an isolated
+  `AGENT_HOOKS_POLICY` (temporary `state_db` and synthetic `dispatch_map`). It
+  alternates the linked worktree and primary repository as `cwd` and asserts one
+  SQLite `review_rounds` counter for the subject, a fail-closed denial of every
+  round-2+ re-review without a `Re-review reason:` line, idempotent re-admission
+  of the same `launchId`, and the circuit's reassessment advisory on the round
+  past the policy ceiling. The live circuit treats that ceiling as advisory, not
+  as a launch refusal.
+
+Run with disposable HOME seeded with synthetic maps, never with real host
+registration or the delivered `~/.pi/workflows` maps as a test shortcut.
 
 C1 discovery refuses an explicit missing path, missing Pi map, unreadable or
 invalid present map (`schema !== 1`), and unknown phases/use cases separately.

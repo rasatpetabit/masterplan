@@ -1,6 +1,7 @@
 // Registration preserves custom contracts and strips historical model hints.
 // Filesystem checks use disposable directories/HOME, never installed definitions.
-// Joint-checkout assertions below test effective C4 prompt and breaker tools.
+// Joint-checkout assertions below drive the live pi-subagents discovery, alias
+// resolution and governed breaker tool enforcement beneath $W.
 
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -499,166 +500,245 @@ test('manifest prunes managed fallback reviewer copies and preserves unmanaged c
 
 const jointTest = (process.env.MASTERPLAN_STANDALONE_CI === '1' && !process.env.W) ? test.skip : test;
 
-// Execute the documented call locally to capture its request, then exercise the
-// actual registered decomposer against a nonmatching canonical judge default.
-jointTest('documented Pi decomposer invocation prepares plan when judge defaults to decide', () => {
+// Live pi-subagents modules the joint tests drive beneath $W. Missing paths or
+// exports fail rather than skip: the joint contract is the real checkout.
+const JOINT_MODULES = [
+  'subagents/src/agents/agents.ts',
+  'engine/presets/index.ts',
+  'engine/standalone/runtime-routing.mjs',
+  'engine/runs/shared/pi-args.ts',
+];
+function jointCheckout() {
   const W = process.env.W;
   assert.ok(W && isAbsolute(W), 'W must name the absolute joint integration checkout');
+  for (const relative of JOINT_MODULES) {
+    assert.ok(existsSync(join(W, 'pi-subagents', relative)), `missing joint product: ${relative}`);
+  }
+  return W;
+}
+
+// A minimal synthetic workflow-map.json in the generated artifact's shape
+// (lanes, per-class route records, agents, workflow default). Written into a
+// disposable directory and passed as an explicit policyPath, so no joint run
+// reads the host's delivered map. Model ids are placeholders, never fleet models.
+function syntheticWorkflowMap() {
+  const record = (agent, lane) => (cls) => ({ agent, lane, model: `fixture/${cls}`,
+    chain: [`fixture/${cls}`, `fixture/${cls}-fallback`], effort: 'high', also_served_by: [] });
+  const judge = record('judge', 'frontier');
+  const breaker = record('breaker', 'skeptic');
+  return {
+    _generated: 'synthetic test fixture',
+    version: 1,
+    lanes: { frontier: { name: 'frontier' }, skeptic: { name: 'skeptic' } },
+    servedEquivalents: {},
+    tiers: {},
+    agents: { judge: { model: 'fixture/agent/judge' }, breaker: { model: 'fixture/agent/breaker' } },
+    classes: {
+      'planned-execution': judge('planned-execution'),
+      architecture: judge('architecture'),
+      adversary: breaker('adversary'),
+      'diff-review': breaker('diff-review'),
+    },
+    panels: {},
+    phases: {},
+    workflow: { defaultClass: 'planned-execution' },
+  };
+}
+
+// Run one ESM script under the joint checkout's tsx with an isolated HOME and
+// only the disposable registration directory as an extra agent root.
+function runJointHelper({ W, home, targetDir, script, input }) {
+  const env = { ...process.env, HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: join(home, '.pi/agent'),
+    PI_SUBAGENT_EXTRA_AGENT_DIRS: targetDir, PYTHONDONTWRITEBYTECODE: '1', TSX_DISABLE_CACHE: '1' };
+  delete env.WORKFLOW_MAP_PATH; // the explicit synthetic policyPath is the only map
+  delete env.NODE_TEST_CONTEXT;
+  const result = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script], {
+    cwd: join(W, 'pi-subagents'), encoding: 'utf8', input: JSON.stringify({ W, ...input }), env,
+  });
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  return result.stdout.trim();
+}
+
+const JOINT_PRELUDE = String.raw`
+  import assert from 'node:assert/strict';
+  import fs from 'node:fs';
+  import path from 'node:path';
+  import { pathToFileURL } from 'node:url';
+  const input = JSON.parse(fs.readFileSync(0, 'utf8'));
+  const load = relative => import(pathToFileURL(path.join(input.W, 'pi-subagents', relative)).href);
+  const { discoverAgentsAll } = await load('subagents/src/agents/agents.ts');
+  const { PRESETS } = await load('engine/presets/index.ts');
+  const { createCoreModelResolver, registerPresetAliases } = await load('engine/standalone/runtime-routing.mjs');
+  const { enforceGovernedRoleTools, buildPiArgs, cleanupTempDir, GOVERNED_BREAKER_READ_ONLY_TOOLS } = await load('engine/runs/shared/pi-args.ts');
+  for (const fn of [discoverAgentsAll, createCoreModelResolver, registerPresetAliases, enforceGovernedRoleTools, buildPiArgs, cleanupTempDir])
+    assert.equal(typeof fn, 'function');
+  assert.equal(typeof PRESETS.judge, 'object');
+  assert.equal(typeof PRESETS.breaker, 'object');
+  assert.ok(Array.isArray(GOVERNED_BREAKER_READ_ONLY_TOOLS) && GOVERNED_BREAKER_READ_ONLY_TOOLS.length > 0);
+  // Only the definitions this test registered: never installed or builtin agents.
+  const registered = discoverAgentsAll(input.project).user.filter(a => a.filePath.startsWith(input.targetDir + path.sep));
+  const base = createCoreModelResolver({ presets: PRESETS, policyPath: input.policyPath });
+  const resolver = registerPresetAliases(registered, base);
+  const usecases = prompt => [...prompt.matchAll(/^## usecase: ([a-z-]+)$/gm)].map(m => m[1]);
+`;
+
+// Execute the documented call locally to capture its request, then drive the
+// actual registered decomposer through live discovery, alias resolution and
+// governed tool preparation.
+jointTest('documented Pi decomposer invocation resolves planned-execution and keeps the plan contract', () => {
+  const W = jointCheckout();
   const docs = readFileSync(join(repoRoot, 'docs/development.md'), 'utf8');
   const example = docs.match(/`(subagent\(\{ agent: 'mp-spec-decomposer'[^`]*\}\))`/);
   assert.ok(example, 'missing documented Pi decomposer invocation');
   const request = runInNewContext(example[1], { subagent: args => args });
+  assert.deepEqual({ ...request }, { agent: 'mp-spec-decomposer', taskClass: 'planned-execution' });
   const targetDir = mkdtempTracked(join(tmpdir(), 'mp-reg-decomposer-'));
   const project = mkdtempTracked(join(tmpdir(), 'mp-reg-decomposer-project-'));
   const home = mkdtempTracked(join(tmpdir(), 'mp-reg-decomposer-home-'));
+  const policyPath = join(project, 'workflow-map.json');
+  writeFileSync(policyPath, JSON.stringify(syntheticWorkflowMap()));
   assert.equal(runRegister({ agentsDir: join(repoRoot, 'agents'), targetDir, check: false, homeDir: home }).registered, 8);
-  const result = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', String.raw`
-    import assert from 'node:assert/strict';
-    import fs from 'node:fs';
-    import path from 'node:path';
-    import { pathToFileURL } from 'node:url';
-    const { W, targetDir, project, fixturePath, request } = JSON.parse(fs.readFileSync(0, 'utf8'));
-    const load = relative => import(pathToFileURL(path.join(W, 'pi-subagents', relative)).href);
-    const { prepareGovernedAgentForDispatch, MissingUsecaseSectionError } = await load('engine/agent-prompt.ts');
-    const { readGovernedBreakerTools, discoverAgentsAll } = await load('subagents/src/agents/agents.ts');
-    const { createDispatchCoreModelResolver } = await load('engine/runtime-model-resolver.ts');
-    for (const fn of [prepareGovernedAgentForDispatch, readGovernedBreakerTools, discoverAgentsAll, createDispatchCoreModelResolver]) assert.equal(typeof fn, 'function');
-    const map = JSON.parse(fs.readFileSync(fixturePath, 'utf8'));
-    map.agents.judge.defaultUsecase = 'decide';
-    const mapPath = path.join(project, 'dispatch-map.json');
-    fs.writeFileSync(mapPath, JSON.stringify(map));
-    const resolver = createDispatchCoreModelResolver({ mapPath });
-    const raw = discoverAgentsAll(project).user.find(a => a.name === request.agent && a.filePath.startsWith(targetDir + path.sep));
+  const out = runJointHelper({ W, home, targetDir, input: { targetDir, project, policyPath, request: { ...request } }, script: JOINT_PRELUDE + String.raw`
+    const { request } = input;
+    const raw = registered.find(a => a.name === request.agent);
     assert.ok(raw, 'actual registered decomposer must be discovered');
-    const trusted = readGovernedBreakerTools();
+    const before = structuredClone(raw);
+    assert.equal(raw.preset, 'judge');
+    assert.equal(raw.verifierContract, false, 'a planning alias opts out of the judge verifier contract');
+    assert.equal(raw.model, undefined, 'registration carries no model');
+    // The documented request resolves its planning class through the alias.
+    const resolved = resolver.resolve({ agentName: raw.name, presetName: raw.preset, taskClass: request.taskClass });
+    assert.equal(resolved.verdict.verdict, 'allow', resolved.verdict.reason);
+    assert.equal(resolved.class, 'planned-execution');
+    assert.equal(resolved.model, 'fixture/planned-execution');
+    // An unserved class refuses rather than falling back to another lane.
+    const unserved = resolver.resolve({ agentName: raw.name, presetName: raw.preset, taskClass: 'adversary' });
+    assert.equal(unserved.verdict.verdict, 'deny');
+    assert.match(unserved.verdict.reason, /not served/);
+    // A name-only call lands on the judge default class, not the planning class.
     const nameOnly = resolver.resolve({ agentName: raw.name, presetName: raw.preset });
-    assert.equal(nameOnly.verdict.verdict, 'allow');
-    assert.equal(nameOnly.dispatchDecision.usecase, 'decide');
-    assert.throws(() => prepareGovernedAgentForDispatch(raw, nameOnly.dispatchDecision, trusted, () => {}), MissingUsecaseSectionError);
-    const resolved = resolver.resolve({ ...request, agentName: request.agent, presetName: raw.preset });
-    assert.equal(resolved.verdict.verdict, 'allow');
-    const child = prepareGovernedAgentForDispatch(raw, resolved.dispatchDecision, trusted, () => {});
-    assert.equal(resolved.dispatchDecision.usecase, 'plan');
-    assert.match(child.systemPrompt, /# mp-spec-decomposer —/);
-    assert.deepEqual([...child.systemPrompt.matchAll(/^## usecase: ([a-z-]+)$/gm)].map(m => m[1]), ['plan']);
-    assert.match(child.systemPrompt, /Decompose the approved spec/);
-    assert.deepEqual(child.tools, raw.tools);
-    console.log('documented plan invocation prepared; name-only decide refused');
-  `], {
-    cwd: join(W, 'pi-subagents'), encoding: 'utf8',
-    input: JSON.stringify({ W, targetDir, project, request, fixturePath: join(repoRoot, 'test/fixtures/dispatch-map.json') }),
-    env: { ...process.env, HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: join(home, '.pi/agent'),
-      PI_SUBAGENT_EXTRA_AGENT_DIRS: targetDir, PYTHONDONTWRITEBYTECODE: '1', TSX_DISABLE_CACHE: '1' },
-  });
-  assert.equal(result.status, 0, result.stderr + result.stdout);
-  assert.equal(result.stdout.trim(), 'documented plan invocation prepared; name-only decide refused');
+    assert.equal(nameOnly.verdict.verdict, 'allow', nameOnly.verdict.reason);
+    assert.equal(nameOnly.class, PRESETS.judge.class);
+    assert.notEqual(nameOnly.class, request.taskClass);
+    // Without alias registration the custom name is not a known identity.
+    assert.equal(base.resolve({ agentName: raw.name, taskClass: request.taskClass }).verdict.verdict, 'deny');
+    // The C4 contract survives discovery intact.
+    assert.match(raw.systemPrompt, /# mp-spec-decomposer —/);
+    assert.deepEqual(usecases(raw.systemPrompt), ['plan']);
+    assert.match(raw.systemPrompt, /Decompose the approved spec/);
+    // judge is not a governed read-only role: declared tools pass through untouched.
+    const governed = enforceGovernedRoleTools(raw.preset, raw.tools);
+    assert.deepEqual(governed.tools, raw.tools);
+    assert.deepEqual(governed.droppedTools, []);
+    const built = await buildPiArgs({ role: raw.preset, tools: raw.tools, systemPrompt: raw.systemPrompt,
+      baseArgs: [], task: 'synthetic decomposition', cwd: input.project, sessionEnabled: false,
+      inheritProjectContext: false, inheritSkills: false, childAgentName: raw.name });
+    try {
+      assert.equal(built.args[built.args.indexOf('--tools') + 1], raw.tools.join(','));
+      assert.deepEqual(built.droppedTools, []);
+      const promptFile = built.args[built.args.indexOf('--append-system-prompt') + 1];
+      assert.equal(fs.readFileSync(promptFile, 'utf8'), raw.systemPrompt);
+    } finally { cleanupTempDir(built.tempDir); }
+    assert.deepEqual(raw, before, 'discovered definition must not be mutated');
+    console.log('documented planned-execution invocation resolved; unserved class refused');
+  ` });
+  assert.equal(out, 'documented planned-execution invocation resolved; unserved class refused');
 });
 
-// Task 7: actual registered definitions through the joint checkout's C4/tool authority.
-// Synthetic runners observe prepared children only: no Pi process/provider is started.
+// Actual registered definitions through the joint checkout's discovery, alias
+// resolution and governed launch preparation. buildPiArgs only assembles argv:
+// no Pi process or provider is started.
 jointTest('all eight registered aliases preserve their custom contracts through governed preparation', () => {
-  const W = process.env.W;
-  assert.ok(W && isAbsolute(W), 'W must name the absolute joint integration checkout');
-  for (const relative of ['engine/agent-prompt.ts', 'subagents/src/agents/agents.ts']) {
-    assert.ok(existsSync(join(W, 'pi-subagents', relative)), `missing joint product: ${relative}`);
-  }
+  const W = jointCheckout();
   const targetDir = mkdtempTracked(join(tmpdir(), 'mp-reg-effective-'));
   const project = mkdtempTracked(join(tmpdir(), 'mp-reg-project-'));
   const home = mkdtempTracked(join(tmpdir(), 'mp-reg-isolated-'));
-  const sourceDir = join(repoRoot, 'agents');
-  assert.equal(runRegister({ agentsDir: sourceDir, targetDir, check: false, homeDir: home }).registered, 8);
-  const result = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', String.raw`
-    import assert from 'node:assert/strict';
-    import fs from 'node:fs';
-    import path from 'node:path';
-    import { pathToFileURL } from 'node:url';
-    const { W, targetDir, project, fixturePath } = JSON.parse(fs.readFileSync(0, 'utf8'));
-    const load = relative => import(pathToFileURL(path.join(W, 'pi-subagents', relative)).href);
-    const { prepareGovernedAgentForDispatch, MissingUsecaseSectionError } = await load('engine/agent-prompt.ts');
-    const { readGovernedBreakerTools, discoverAgentsAll } = await load('subagents/src/agents/agents.ts');
-    const { createDispatchCoreModelResolver } = await load('engine/runtime-model-resolver.ts');
-    for (const fn of [prepareGovernedAgentForDispatch, readGovernedBreakerTools, discoverAgentsAll, createDispatchCoreModelResolver]) assert.equal(typeof fn, 'function');
-    const trusted = readGovernedBreakerTools();
-    const map = JSON.parse(fs.readFileSync(fixturePath, 'utf8'));
-    const metadata = JSON.parse(fs.readFileSync(path.join(W, 'pi-subagents/subagents/test/support/agent-usecase-fixture.json'), 'utf8'));
-    for (const [name, entry] of Object.entries(metadata.usecases)) {
-      if (entry.agent !== 'breaker') continue;
-      map.usecases[name] = { ...map.usecases['adversarial-assessment'], ...entry };
-    }
-    const mapPath = path.join(project, 'dispatch-map.json'); fs.writeFileSync(mapPath, JSON.stringify(map));
-    const resolver = createDispatchCoreModelResolver({ mapPath });
-    const agents = discoverAgentsAll(project).user.filter(a => a.filePath.startsWith(targetDir + path.sep));
-    assert.equal(agents.length, 8);
+  const policyPath = join(project, 'workflow-map.json');
+  writeFileSync(policyPath, JSON.stringify(syntheticWorkflowMap()));
+  assert.equal(runRegister({ agentsDir: join(repoRoot, 'agents'), targetDir, check: false, homeDir: home }).registered, 8);
+  const out = runJointHelper({ W, home, targetDir, input: { targetDir, project, policyPath }, script: JOINT_PRELUDE + String.raw`
+    assert.equal(registered.length, 8);
+    const presets = {
+      'mp-adversarial-reviewer': 'breaker', 'mp-alignment-auditor': 'breaker', 'mp-intent-assessor': 'breaker',
+      'mp-intent-critic': 'breaker', 'mp-plan-reviewer': 'breaker',
+      'mp-planner': 'judge', 'mp-spec-decomposer': 'judge', 'mp-subsystem-planner': 'judge',
+    };
     const operations = {
-      'mp-adversarial-reviewer': 'adversarial-assessment',
-      'mp-alignment-auditor': 'claim-assessment',
-      'mp-intent-assessor': 'claim-assessment',
-      'mp-intent-critic': 'adversarial-assessment',
+      'mp-adversarial-reviewer': 'adversarial-assessment', 'mp-alignment-auditor': 'claim-assessment',
+      'mp-intent-assessor': 'claim-assessment', 'mp-intent-critic': 'adversarial-assessment',
       'mp-plan-reviewer': 'adversarial-assessment',
       'mp-planner': 'plan', 'mp-spec-decomposer': 'plan', 'mp-subsystem-planner': 'plan',
     };
-    const summary = { agents: 0, breakerAliases: 0, children: 0, staleChildren: 0 };
-    for (const raw of agents) {
+    const taskClass = { judge: 'planned-execution', breaker: 'adversary' };
+    const allowed = new Set(GOVERNED_BREAKER_READ_ONLY_TOOLS);
+    const summary = { agents: 0, judgeAliases: 0, breakerAliases: 0, droppedBash: 0, launches: 0, staleLaunches: 0 };
+    const launch = async (raw, tools, mcpDirectTools) => {
+      const built = await buildPiArgs({ role: raw.preset, tools, mcpDirectTools, systemPrompt: raw.systemPrompt,
+        baseArgs: [], task: 'synthetic review', cwd: input.project, sessionEnabled: false,
+        inheritProjectContext: false, inheritSkills: false, childAgentName: raw.name });
+      try {
+        const at = built.args.indexOf('--tools');
+        assert.ok(at >= 0, raw.name + ': a declared tool list must emit --tools');
+        const promptFile = built.args[built.args.indexOf('--append-system-prompt') + 1];
+        assert.equal(fs.readFileSync(promptFile, 'utf8'), raw.systemPrompt, raw.name + ': prompt reaches the child intact');
+        return { tools: built.args[at + 1].split(','), droppedTools: built.droppedTools, env: built.env };
+      } finally { cleanupTempDir(built.tempDir); }
+    };
+    for (const raw of registered) {
       const before = structuredClone(raw);
-      const usecase = operations[raw.name]; assert.ok(usecase, raw.name);
-      const resolved = resolver.resolve({ agentName: raw.name, presetName: raw.preset, usecase });
+      assert.equal(raw.preset, presets[raw.name], raw.name + ': preset preserved');
+      assert.equal(raw.model, undefined, raw.name + ': registration carries no model');
+      const cls = taskClass[raw.preset];
+      const resolved = resolver.resolve({ agentName: raw.name, presetName: raw.preset, taskClass: cls });
       assert.equal(resolved.verdict.verdict, 'allow', raw.name + ': ' + resolved.verdict.reason);
-      const decision = resolved.dispatchDecision;
-      assert.equal(decision.agent, raw.preset);
-      assert.equal(decision.usecase, usecase);
-      assert.equal(raw.model, undefined);
-      const unsupported = resolver.resolve({ agentName: raw.name, presetName: 'unsupported-preset', usecase });
-      assert.equal(unsupported.verdict.verdict, 'deny', 'unsupported preset must fail closed');
+      assert.equal(resolved.class, cls);
+      assert.equal(resolved.model, 'fixture/' + cls);
+      const other = cls === 'adversary' ? 'planned-execution' : 'adversary';
+      const unserved = resolver.resolve({ agentName: raw.name, presetName: raw.preset, taskClass: other });
+      assert.equal(unserved.verdict.verdict, 'deny', raw.name + ': unserved class must fail closed');
+      assert.equal(base.resolve({ agentName: raw.name, taskClass: cls }).verdict.verdict, 'deny',
+        raw.name + ': unregistered alias must fail closed');
+      // Distinct common brief plus exactly its C4 operation section.
       const common = raw.systemPrompt.split(/^## usecase: /m)[0];
-      assert.ok(common.includes('# ' + raw.name + ' —'), 'distinct common brief missing');
-      const sections = [...raw.systemPrompt.matchAll(/^## usecase: ([a-z-]+)\n([\s\S]*?)(?=^## usecase: |$(?![\s\S]))/gm)];
-      const selected = sections.find(m => m[1] === usecase);
-      assert.ok(selected, raw.name + ': missing operation ' + usecase);
-      const diagnostics = [];
-      const inspectChild = async child => {
-        assert.equal(child.systemPrompt, common + '## usecase: ' + selected[1] + '\n' + selected[2]);
-        assert.deepEqual([...child.systemPrompt.matchAll(/^## usecase: ([a-z-]+)$/gm)].map(m => m[1]), [usecase]);
-        if (decision.agent === 'breaker') {
-          assert.deepEqual(child.tools, trusted);
-          assert.equal(child.mcpDirectTools, undefined);
-          assert.ok(!child.tools.some(t => /bash|write|edit/i.test(t)));
-        } else assert.deepEqual(child.tools, raw.tools);
-        summary.children++;
-      };
-      const runners = { foreground: inspectChild, background: inspectChild, workflow: inspectChild };
-      for (const runner of Object.values(runners)) {
-        await runner(prepareGovernedAgentForDispatch(raw, decision, trusted, m => diagnostics.push(m)));
-      }
-      const decoy = { ...raw, systemPrompt: raw.systemPrompt + '\n## usecase: unselected-operation\nUNSELECTED_SENTINEL\n' };
-      const selectedOnly = prepareGovernedAgentForDispatch(decoy, decision, trusted, () => {});
-      assert.doesNotMatch(selectedOnly.systemPrompt, /UNSELECTED_SENTINEL/);
-      assert.equal(selectedOnly.systemPrompt.trimEnd(), (common + '## usecase: ' + selected[1] + '\n' + selected[2]).trimEnd());
-      assert.deepEqual(raw, before, 'discovered definition must not be truncated/mutated');
-      assert.throws(() => prepareGovernedAgentForDispatch(raw, { agent: decision.agent, usecase: 'unsupported-operation' }, trusted, () => {}), MissingUsecaseSectionError);
-      if (decision.agent === 'breaker') {
+      assert.ok(common.includes('# ' + raw.name + ' —'), raw.name + ': distinct common brief missing');
+      assert.deepEqual(usecases(raw.systemPrompt), [operations[raw.name]]);
+      const governed = enforceGovernedRoleTools(raw.preset, raw.tools);
+      const plain = await launch(raw, raw.tools);
+      summary.launches++;
+      if (raw.preset === 'breaker') {
         summary.breakerAliases++;
-        assert.ok(diagnostics.some(m => /dropped.*bash/.test(m)), 'declared bash needs a diagnostic');
-        const stale = { ...raw, tools: [...raw.tools, 'write', 'edit'], mcpDirectTools: ['stale-write'] };
-        for (const runner of Object.values(runners)) {
-          const messages = [];
-          await runner(prepareGovernedAgentForDispatch(stale, decision, trusted, m => messages.push(m)));
-          assert.ok(messages.some(m => /bash/.test(m) && /write/.test(m) && /edit/.test(m) && /mcp:stale-write/.test(m)));
-          summary.staleChildren++;
+        assert.equal(raw.verifierContract, undefined, raw.name + ': breaker keeps its verifier default');
+        const declaredOther = raw.tools.filter(t => !allowed.has(t));
+        assert.deepEqual(governed.droppedTools, declaredOther);
+        assert.ok(governed.tools.every(t => allowed.has(t)));
+        assert.equal(governed.mcpDirectTools, undefined);
+        assert.ok(raw.tools.includes('bash') && governed.droppedTools.includes('bash'), raw.name + ': declared bash is dropped and reported');
+        summary.droppedBash++;
+        assert.deepEqual(plain.tools, governed.tools);
+        assert.deepEqual(plain.droppedTools, declaredOther);
+        // A stale definition with write/edit/MCP declarations stays read-only.
+        const stale = await launch(raw, [...raw.tools, 'write', 'edit', 'glob'], ['stale-write']);
+        summary.staleLaunches++;
+        for (const t of ['bash', 'write', 'edit', 'glob', 'stale-write']) assert.ok(stale.droppedTools.includes(t), raw.name + ': ' + t);
+        for (const tools of [plain.tools, stale.tools]) {
+          assert.ok(tools.every(t => allowed.has(t)), raw.name + ': --tools ' + tools.join(','));
+          assert.ok(!tools.some(t => /^(bash|write|edit|glob)$/.test(t)));
         }
-        assert.throws(() => prepareGovernedAgentForDispatch(raw, decision, [], () => {}), /allowlist is empty/);
+        assert.equal(stale.env.MCP_DIRECT_TOOLS, '__none__');
+      } else {
+        summary.judgeAliases++;
+        assert.equal(raw.verifierContract, false, raw.name + ': planning alias opts out of the verifier contract');
+        assert.deepEqual(governed.tools, raw.tools);
+        assert.deepEqual(governed.droppedTools, []);
+        assert.deepEqual(plain.tools, raw.tools);
+        assert.deepEqual(plain.droppedTools, []);
       }
+      assert.deepEqual(raw, before, raw.name + ': discovered definition must not be mutated');
       summary.agents++;
     }
-    assert.equal(summary.breakerAliases, 5);
     console.log(JSON.stringify(summary));
-  `], {
-    cwd: join(W, 'pi-subagents'), encoding: 'utf8',
-    input: JSON.stringify({ W, targetDir, project, fixturePath: join(repoRoot, 'test/fixtures/dispatch-map.json') }),
-    env: { ...process.env, HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: join(home, '.pi/agent'),
-      PI_SUBAGENT_EXTRA_AGENT_DIRS: targetDir, PYTHONDONTWRITEBYTECODE: '1' },
-  });
-  assert.equal(result.status, 0, result.stderr + result.stdout);
-  assert.deepEqual(JSON.parse(result.stdout.trim()), { agents: 8, breakerAliases: 5, children: 39, staleChildren: 15 });
+  ` });
+  assert.deepEqual(JSON.parse(out), { agents: 8, judgeAliases: 3, breakerAliases: 5, droppedBash: 5, launches: 8, staleLaunches: 5 });
 });
 
 test('symlinked current dir: bin/register-pi-agents.mjs runs main() when invoked through a symlinked parent dir', async () => {
