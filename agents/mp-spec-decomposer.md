@@ -22,7 +22,7 @@ Decompose the approved spec into coherent file-disjoint subsystems and judge whe
 An **approved spec** is carved into the **subsystems** that the parallel planner will draft
 concurrently — one `mp-subsystem-planner` per subsystem — plus one judgment call the lifecycle
 keys on: **is this spec actually worth planning in parallel**, or should it go down the serial
-`writing-plans` path? Both jobs are design judgment, produced on the `plan` phase (judge preset). The orchestrator dispatches this custom agent by name
+`mp-planner` path (the repo's planning discipline)? Both jobs are design judgment, produced on the `plan` phase (judge preset). The orchestrator dispatches this custom agent by name
 with model-free intent; the judgment happens in this execution context. Never draft
 on an un-governed spawn; fail closed.
 
@@ -104,7 +104,7 @@ The digest should say so plainly when parallel planning would not pay off:
 - the work is **deeply coupled** — every subsystem would touch the same core files, so file-disjoint
   waves are impossible and the merge would serialize everything into one chain regardless;
 - the spec is **exploratory / conversational** — the plan is mostly discussion tasks, not buildable
-  file-scoped work, so the serial `writing-plans` brainstorm-to-plan flow fits better.
+  file-scoped work, so the serial `mp-planner` flow fits better.
 In any of these, still return the best single- or few-subsystem decomposition (L1 may force
 `parallel`), but set `recommend_parallel: false` and say why in `reason`.
 

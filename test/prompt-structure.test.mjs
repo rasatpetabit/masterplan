@@ -150,40 +150,15 @@ test('prompt teaches the intent-to-completion dispatch contracts (critic blocks,
   }
 });
 
-// Intent-to-completion flow anchors that the bootstrap stage and the seed overlap check require.
-test('prompt teaches the seed overlap review and the bootstrap-stage sequencing', () => {
+// Intent-to-completion flow anchors the seed overlap check still requires. The one-off v10
+// bootstrap stage is retired from the live prompt (the driver scripts stay in scripts/).
+test('prompt teaches the seed overlap review and the bootstrap stage is retired', () => {
   assert.ok(prompt.includes('overlap.review'), 'the seed-time overlap review must be taught');
   assert.ok(prompt.includes('mp runs list'), 'runs list must be taught as the overlap-review inventory source');
-  assert.ok(prompt.includes('bootstrap-v10.mjs'), 'the bootstrap driver must be taught by its script path');
-  assert.ok(/bootstrap-v10\.mjs.*arm/s.test(prompt), 'the bootstrap arm -> run -> record loop must be taught');
+  assert.equal(prompt.includes('## 10 — Bootstrap stage'), false, 'the v10 bootstrap stage must be retired from the live prompt');
+  assert.equal(prompt.includes('bootstrap-v10.mjs'), false, 'the live prompt must not teach the one-off bootstrap driver');
   assert.ok(prompt.includes('required_successor'), 'the pre-finish required_successor handoff must be taught');
   assert.ok(prompt.includes('mp context-status'), 'the turn-close measured-context command must be taught');
-  // Bootstrap-stage ORDER (finding 6): the stage section must teach the sequencing that
-  // makes it a release gate — surfaces_live completes BEFORE mp finish; arm gate + record
-  // gate execute inside branch_finish handling BEFORE --choice=merge; the required_successor
-  // handoff (pinned v9 mp event) is recorded before mp finish. Whole-document word-distance
-  // checks cannot pin order, so assert each pair's relative position within the stage section.
-  const stage = prompt.slice(prompt.indexOf('## 10 — Bootstrap stage'));
-  assert.ok(stage.includes('## 10 — Bootstrap stage'), 'the bootstrap-stage section must exist');
-  // Normalize whitespace so a line-wrapped phrase (e.g. "before\n     `mp finish` begins")
-  // matches the anchor it was written as.
-  const flatStage = stage.replace(/\s+/g, ' ');
-  const ordered = [
-    ['through `surfaces_live`', 'before `mp finish` begins'],
-    ['arm --step=gate', 'record --step=gate'],
-    ['record --step=gate', '--choice=merge'],
-    ['through `surfaces_live`', 'required_successor'],
-  ];
-  for (const [before, after] of ordered) {
-    const b = flatStage.indexOf(before);
-    const a = flatStage.indexOf(after);
-    assert.ok(b !== -1, `bootstrap stage must teach "${before}"`);
-    assert.ok(a !== -1, `bootstrap stage must teach "${after}"`);
-    assert.ok(b < a, `bootstrap stage must sequence "${before}" before "${after}"`);
-  }
-  // The required_successor handoff must go through the pinned v9 mp event (the installed
-  // 9.10.0 runs this stage) — not a repo-relative binary.
-  assert.ok(stage.includes('mp event'), 'the required_successor handoff must be recorded through mp event');
   // Knob-marker inventory (finding 6): enumerate every `<!-- knob: NAME -->` marker and assert
   // each names a prompt-only control, and there is MORE than one (a single marker would pass
   // the old includes() check while every other prompt-only control went undeclared).

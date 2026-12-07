@@ -1,6 +1,8 @@
 # Critical Discipline Rules (CD-1 .. CD-11)
 
-This is the canonical home of the CD-rule body definitions, migrated from `parts/contracts/cd-rules.md` ahead of the v8 cutover. Live v8 code (`CLAUDE.md`, `agents/*.md`, `commands/masterplan.md`, `workflows/execute.workflow.js`) references rules by `CD-N` ID — those IDs and their bodies must match this file exactly.
+These rules are masterplan's standalone baseline. When masterplan runs under a host or fleet policy suite, that host policy takes precedence where the two overlap.
+
+This is the canonical home of the CD-rule body definitions, migrated from `parts/contracts/cd-rules.md` ahead of the v8 cutover. Live code (`CLAUDE.md`, `agents/*.md`, `commands/masterplan.md`) references rules by `CD-N` ID — those IDs and their bodies must match this file exactly.
 
 ---
 
@@ -10,7 +12,7 @@ Before inventing a command, look for `Makefile`, `package.json` scripts, `Justfi
 
 ### CD-2: User-owned worktree
 
-Treat existing uncommitted changes as the user's in-progress work. Do not revert, reformat, or "clean up" files outside the current task's scope. Verification commands must not modify unrelated dirty files; if they would, say so and skip rather than overwrite. Within the files you do edit, stay surgical: every changed line should trace to the request — don't improve, reformat, or refactor adjacent code that isn't broken, and match surrounding style even when you'd write it differently. Remove only the imports/vars/functions *your* change orphaned; pre-existing dead code you *mention*, you don't delete.
+Treat existing uncommitted changes as the user's in-progress work. Do not revert, reformat, or "clean up" files outside the current task's scope. Verification commands must not modify unrelated dirty files; if they would, say so and skip rather than overwrite. Within the files you do edit, stay surgical: every changed line should trace to the request — don't improve, reformat, or refactor adjacent code that isn't broken, and match surrounding style even when you'd write it differently. Remove only the imports/vars/functions *your* change orphaned; pre-existing dead code you *mention*, you don't delete. Before moving refs — merge, reset, branch delete, or worktree removal — survey active sessions, branches, and worktrees so another session's work is not overwritten.
 
 ### CD-3: Verification before completion
 
@@ -18,15 +20,15 @@ Define success criteria before coding — convert vague asks into verifiable goa
 
 ### CD-4: Persistence (work the ladder)
 
-When a tool fails or a result surprises, walk this ladder before escalating to the user: (1) read the error carefully; (2) try an alternate tool/endpoint for the same goal; (3) narrow scope; (4) grep the codebase or recent git history for prior art; (5) consult docs via the `context7` MCP. Hand off only after at least two rungs failed, citing what was tried.
+When a tool fails or a result surprises, walk this ladder before escalating to the user: (1) read the error carefully; (2) try another legitimate tool for the same goal when the first failed for a reason other than a denial; (3) narrow scope; (4) grep the codebase or recent git history for prior art; (5) consult authoritative docs or the host's documentation MCP. A hook denial or an admission refusal is final: never switch tools, rephrase, or retry to bypass that guard. Hand off only after at least two rungs failed, citing what was tried — a denial is not a rung to climb.
 
 ### CD-5: Self-service default
 
-Execute actions yourself. Only hand off to the user when the action is truly user-only: pasting secrets, granting external permissions, approving destructive/production-visible operations, providing 2FA/biometric input.
+Execute actions yourself. Only hand off to the user when the action is truly user-only (pasting secrets, granting external permissions, approving destructive/production-visible operations, providing 2FA/biometric input), when the outcome they want is genuinely unclear, or when the file is protected configuration the host reserves to the operator. When the host's own policy records a standing grant that covers the act, follow that grant instead of re-asking.
 
 ### CD-6: Tooling preference order
 
-Pick the most specific tool that fits: (1) MCP tool targeting the API directly; (2) installed skill or plugin; (3) project-local convention (repo script, runbook); (4) generic tooling (Bash + curl + custom). Check `/mcp` and the system-reminder skills list before reaching for the generic option.
+Pick the most specific tool that fits: (1) MCP tool targeting the API directly; (2) installed skill or plugin; (3) project-local convention (repo script, runbook); (4) generic tooling (Bash + curl + custom). Check the host's installed tool and skill list before reaching for the generic option.
 
 ### CD-7: Durable handoff state
 
@@ -38,11 +40,11 @@ When command output is load-bearing for a decision, relay 1–3 relevant lines o
 
 ### CD-9: Concrete-options questions
 
-Use `AskUserQuestion` with 2–4 concrete options, recommended option first marked `(Recommended)`. Avoid trailing "let me know how you want to proceed" prose. Use the `preview` field for visual artifacts.
+Use the host's structured-question tool (`AskUserQuestion` where that is the host tool, `ask_user_question` on Pi) with concrete options, recommended option first marked `(Recommended)`. Do not drop real options to force a count of 2–4. If the tool is unavailable, fail closed instead of asking in prose. Avoid trailing "let me know how you want to proceed" prose. Use the `preview` field for visual artifacts.
 
 ### CD-10: Severity-first review shape
 
-When reviewing code (Codex output, subagent output, plan tasks), lead with findings ordered by severity, grounded in `file_path:line_number`. Keep summaries secondary and short.
+When reviewing code (subagent output, plan tasks, adversary review), lead with a structured verdict and disposition, then findings ordered by severity. Ground each finding in `file_path:line_number`. Distinguish evidence-backed blockers from advisories. Keep summaries secondary and short.
 
 ---
 

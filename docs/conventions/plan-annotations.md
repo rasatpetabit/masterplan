@@ -11,11 +11,11 @@ this file is the field-level convention the planner agents are briefed against.
 
 ## Who produces what
 
-- **Serial path — `agents/mp-planner.md` (routing-policy lane `frontier`).** Reads the approved spec and writes
+- **Serial path — `agents/mp-planner.md`.** Reads the approved spec and writes
   both `plan.md` and `plan.index.json` directly into the run-bundle dir, emitting the
-  canonical task fields below with `id`/`wave`/`codex` already set. `mp
+  canonical task fields below with `id`/`wave` already set. Omit the legacy `codex` field on new tasks. `mp
   validate-plan-index` re-checks the result before L1 accepts it.
-- **Parallel path — `agents/mp-subsystem-planner.md` (routing-policy lane `frontier`), one per subsystem.** Each
+- **Parallel path — `agents/mp-subsystem-planner.md`, one per subsystem.** Each
   returns a **fragment** — a subsystem-scoped task list **without** global `id`s or
   `wave`s. `mp merge-plan-fragments` flattens fragments, assigns ids, and derives waves.
   Drafters never see each other's tasks.
@@ -27,12 +27,12 @@ Emit these exact keys — the canonical names `lib/dispatch/routing.mjs`, `apply
 
 | field | type | meaning |
 |---|---|---|
-| `description` | string (required) | What the task does. Routing scans **this** field for design-judgment / sensitive verbs — never `name`/`title`. |
-| `files` | array of repo-relative paths | Declared write scope. `> 3` files ⇒ Codex-ineligible by heuristic. Same-wave tasks MUST have disjoint `files`, compared as paths (a trailing `/` or `\` is that directory and everything under it; `.` is the current directory; equivalent spellings overlap). |
-| `verify_commands` | array of shell strings | Commands that prove the task. **Empty ⇒ Codex-ineligible** and unverifiable (the implementer reports that fact). |
-| `codex` | string `"ok"` \| `"no"` \| `null` | Routing override; `null` defers to the heuristic. **Never a boolean** (trap 1). |
-| `sensitive` | bool (optional) | `true` ⇒ Codex-ineligible (also auto-detected from `description`). |
-| `conversational` | bool (optional) | `true` ⇒ Codex-ineligible. |
+| `description` | string (required) | What the task does. The loader reads **this** field — never `name`/`title`. |
+| `files` | array of repo-relative paths | Declared write scope. Same-wave tasks MUST have disjoint `files`, compared as paths (a trailing `/` or `\` is that directory and everything under it; `.` is the current directory; equivalent spellings overlap). |
+| `verify_commands` | array of shell strings | Commands that prove the task. Empty leaves the task unverifiable (the implementer reports that fact). |
+| `codex` | string `"ok"` \| `"no"` \| `null`, or omit | Legacy optional field. Inert: it gates no runtime behavior. Omit it on new tasks. **Never a boolean** if present (trap 1). |
+| `sensitive` | bool (optional) | Legacy hint. Does not change dispatch. |
+| `conversational` | bool (optional) | Legacy hint. Does not change dispatch. |
 | `spec_refs` | array of strings (optional) | Provenance back into `spec.md`. |
 | `goals` | array of strings (optional) | Legacy goal annotations (from older plans); new plans omit this field or leave it empty. Ignored by `mp validate-plan-index`. |
 
@@ -51,29 +51,17 @@ on a fragment; the serial `mp-planner` path emits them directly):**
 | `id` | integer, 1-based, unique | Task identity; propagates verbatim into `state.yml`. |
 | `wave` | integer ≥ 0 | Tasks sharing a wave run as one `parallel()` batch; a dependency ⇒ a higher wave. |
 
-## Codex routing annotation
+## Legacy `codex` field (optional, inert)
 
-- `codex: "ok"` — only for mechanical, well-bounded work: ≤ 3 files, concrete
-  `verify_commands`, no design judgment.
-- `codex: "no"` — anything needing taste, cross-file reasoning, or touching secrets /
-  auth / production / schema migrations.
-- `codex: null` (or omit) — defer to `lib/dispatch/routing.mjs`'s heuristic.
-- Routing's `target` is **informational** in v8: implementation is inline-only (there
-  is no Codex implementer). `codex` records what a future implementer tier *could*
-  offload — the native spawn-descriptor path (`lib/dispatch/dispatch-digest.mjs` `buildWorkItem`, with class resolution via `lib/dispatch/routing-policy.mjs` `resolveWorkClass`) is the live
-  production dispatch seam, imported and actively used by `lib/dispatch-wave.mjs` — but in v8 it gates **no** runtime behaviour. Review sizing is independent of `codex`/`target`:
-  the orchestrator records task consequences and restoration rationale into the existing review
-  episode via `dispatch-wave --reviews-file` ([per-task review contract](../internals/wave-dispatch.md#harness-native-per-task-review-caller--recorder-only)); absent choices retain the bundle defaults.
+`codex` gates no runtime behavior. Planners do not classify new tasks as `codex: "ok"` or `"no"`. Omit the field. `mp validate-plan-index` still accepts a legacy string `"ok"` | `"no"` | `null` (or a missing field) so older indexes keep parsing; a boolean or object is rejected. `normalizeCodex` in the parallel merge coerces those legacy shapes back to the string enum and does not consult the value when assigning waves. Review sizing does not read `codex`: the orchestrator records task consequences into the review episode via `dispatch-wave --reviews-file` ([per-task review contract](../internals/wave-dispatch.md#harness-native-per-task-review-caller--recorder-only)); absent choices retain the bundle defaults.
 
 ## Three silent-fallthrough traps
 
 These fail by doing the **wrong** thing, not by erroring:
 
-1. **`codex` is a STRING, never a boolean.** `routing.mjs` tests `=== 'no'` / `=== 'ok'`;
-   a boolean matches neither and falls through to the heuristic. `normalizeCodex` coerces
-   `true`/`false`/`{eligible}` back to the enum as a backstop, but emit `"ok"`/`"no"`/`null`.
-2. **`description`, not `name`.** Routing scans `description`; a judgment task carried
-   under `name` reads as an empty description and is misrouted to Codex.
+1. **If `codex` is present, it is a STRING, never a boolean.** New tasks omit it. `validatePlanIndex` accepts `"ok"`, `"no"`, `null`, or absence, and rejects a boolean or object. `normalizeCodex` coerces `true`/`false`/`{eligible}` only inside the parallel merge.
+2. **`description`, not `name`.** The loader reads `description`. A task carried only
+   under `name` has an empty description. This is not a routing classification.
 3. **`wave`/`id` are integers, not strings.** A string fails the `Number.isInteger`
    guards on write (hard crash) and the strict `===` match in `markTask` (phantom write).
 
@@ -93,47 +81,3 @@ parallel path the merge enforces this automatically
 (file-conflict wave bump); on the serial path the planner hand-assigns waves so same-wave
 file sets are disjoint. `mp validate-plan-index` rejects any plan that violates it, and names
 the declarations as written. Dispatch rechecks the resolved file sets the same way.
-
-
-## Yocto / yanos-builder image tasks (verify + intent)
-
-When a plan task produces a kas/yanos-builder image:
-
-### verify[] (required shape)
-
-Use **observables**, not enqueue:
-
-```text
-- rg -n "Tasks Summary:.*all succeeded" <bitbake.log>   # or yanos-builder logs <BID>
-- test -s <path-to.wic.zst-or-equivalent>
-- test -s <path-to.raucb>   # if --with-bundle / bundle target
-- # tip: log Syncing/HEAD is now at matches planned SHA
-```
-
-If U-Boot RAUC MACHINE:
-
-```text
-- python3 scripts/check-uboot-rauc-env.py --root layers/meta-yanos-bsp
-- strings <deploy>/uboot.env | rg -q bootmeths
-```
-
-If QEMU smoke is in the run Intent:
-
-```text
-- yanos-builder qemu smoke <project> --build-id <BID> …  # cite job path + match
-```
-
-**Forbidden verify:** `build enqueued`, `commit exists`, catalog status alone.
-
-### Wave ladder (prefer)
-
-0. preflight + lint + pins (no full image)  
-1. compile-only for OOT/kernel ports  
-2. one full image  
-3. smoke + board-card / docs  
-
-### goals.md founding-ask hygiene
-
-If the founding request includes run/boot/correct-on-hardware language, the run Intent must include bootloader/env parity and either QEMU smoke or an explicit “artifacts only; board boot unproven” waiver before execute freeze.
-
-Cross-ref: yanos-os `docs/conventions/image-bringup-agent.md`.

@@ -42,7 +42,7 @@ test('source agent contracts do not pin a fleet routing model', () => {
 test('consumer instructions describe model-free host-native dispatch', () => {
   const root = join(AGENTS_DIR, '..');
   for (const file of ['commands/masterplan.md', 'skills/masterplan/SKILL.md',
-    'AGENTS.md', 'docs/development.md', 'docs/verbs.md']) {
+    'AGENTS.md', 'docs/development.md', 'docs/verbs.md', 'docs/install.md']) {
     const text = readFileSync(join(root, file), 'utf8');
     assert.doesNotMatch(text, /workflow-map\.json|fallback_reviewers|fallback_reason|review-fallback-reason|frontier lane|Model provenance/, file);
     assert.match(text, /MP_DISPATCH_MAP/, file);

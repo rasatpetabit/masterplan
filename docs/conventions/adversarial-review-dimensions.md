@@ -1,6 +1,6 @@
 # Codex Review Dimensions
 
-These are the B2/B3 spec/plan-review evaluation axes for the step-7 lifecycle, migrated from `parts/contracts/codex-review.md` ahead of the v8 cutover. The dispatch mechanism, parse algorithm, JSON return contract, and host fallback from that source are NOT ported here — those are superseded by `agents/mp-adversarial-reviewer.md`.
+These are the B2/B3 spec/plan-review evaluation axes for the step-7 lifecycle. The six names below are carried as historical review-dimension labels alongside `agents/mp-adversarial-reviewer.md`.
 
 ---
 
@@ -15,4 +15,4 @@ The following six dimension names are the evaluation axes used in REVIEW dispatc
 - `naming`
 - `scope`
 
-**Note:** The source file (`parts/contracts/codex-review.md`) lists these six names in the `dimensions` array of the return JSON shape but does not provide separate prose definitions for what each dimension evaluates. The names are ported verbatim; per-dimension meaning was not separately defined in the source.
+**Note:** These six names are historical review-dimension labels carried alongside `agents/mp-adversarial-reviewer.md`. They are labels only; this file does not add a separate prose definition for each one.

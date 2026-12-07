@@ -28,6 +28,9 @@ on an un-governed spawn; fail closed. Your output is a
 **fragment**, not a finished plan: deterministic JS merges every subsystem's fragment into the
 single `plan.index.json` afterward.
 
+Plan the smallest slice of this subsystem that works end to end. Do not invent speculative
+tasks, wrappers, or neighboring subsystems the spec does not require.
+
 ## Architecture invariants
 - **You never author the final index.** You assign **no global `id`, no `wave`** — those are
   computed deterministically after all fragments merge (global ids from fragment order, waves
@@ -75,13 +78,13 @@ A single object, validated at the tool boundary:
       "tasks": [
         {
           "key":             "<globally-unique task key — PREFIX with the subsystem, e.g. auth.login-route>",
-          "description":     "<what the task does — this is what routing scans for judgment/sensitive verbs>",
+          "description":     "<what the task does>",
           "files":           ["repo/relative/path", ...],
           "verify_commands": ["shell command that proves it", ...],
           "deps":            ["<task key this must run after>", ...],   // optional; may cross subsystems
-          "codex":           "ok" | "no" | null,                          // optional ADVISORY routing hint
+          "codex":           "ok" | "no" | null,                          // omit on new tasks; legacy, inert
           "sensitive":       true,                                        // optional — touches secrets/auth/prod
-          "conversational":  true,                                        // optional — discussion task, codex-ineligible
+          "conversational":  true,                                        // optional legacy hint; inert
           "spec_refs":       ["spec.md#L33-L48", ...]                     // optional provenance
         }
       ]
@@ -102,13 +105,11 @@ A single object, validated at the tool boundary:
   registration edits into a single trailing wiring task that depends on the feature tasks, or use
   per-task include fragments when the build system supports them, rather than listing the shared
   file in every feature task's `files` scope.
-- **`codex` is an ADVISORY string** (`"ok"` | `"no"` | `null`), never a boolean or object. It is
-  only a hint — final routing is `lib/dispatch/routing.mjs`. Prefer `null` (let the heuristic decide) unless
-  you are certain: `"ok"` only for mechanical ≤3-file work with concrete verify commands; `"no"`
-  for anything touching taste, cross-file reasoning, secrets, auth, production, or schema.
-- **`description` carries the judgment signal.** Phrase a genuine design task so its description
-  literally contains a judgment verb (consider / decide / choose between / design / explore) —
-  routing keys on those.
+- **Omit `codex` on new tasks.** It is a legacy optional field and gates no runtime behavior;
+  do not classify tasks as `"ok"` or `"no"`. If a legacy value is present it must be the string
+  `"ok"`, `"no"`, or `null` — never a boolean or object.
+- **`description` says what the task does.** Phrase a genuine design task so a reader can
+  see the decision. That wording is for the implementer; it is not a routing key.
 
 ## Fail rule (fail-closed, never fabricate)
 If your subsystem's spec slice lacks acceptance criteria to derive real `verify_commands`, or two

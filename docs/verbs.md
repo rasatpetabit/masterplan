@@ -12,8 +12,8 @@ the resume controller (active bundle → re-decide; none → offer to start one)
 ## `full`
 Begin a new run end-to-end: brainstorm → plan → execute → finish. Seeds a bundle
 (`mp seed`), runs `superpowers:brainstorming`, the plan lifecycle (§3a), the wave loop
-(§2/§2a), then the finish flow (§2c). New bundles are seeded with `--codex-review=on`
-by default (finish-time Codex review armed); pass `--codex-review=off` to opt out. On a
+(§2/§2a), then the finish flow (§2c). New bundles are seeded with `--adversary-review=on`
+by default (finish-time adversary review armed); `--codex-review` is a back-compat alias. Pass `--adversary-review=off` to opt out. On a
 `goals_enabled` bundle the spec→plan boundary captures + freezes `goals.md` before planning.
 
 ## `brainstorm`
@@ -364,11 +364,3 @@ Archived bundles carry `state.completion` ∈ {`complete`, `merged`, `incomplete
 An `intent_rejected` archive writes `required_successor {slug, reason}` (slug from the mandatory
 `--successor` flag) and the obligation is printed by `status` / `runs list` and verified by the
 `required-successor` doctor check.
-
-## v10 bootstrap boundary
-
-`scripts/bootstrap-v10.mjs` is the **one-off** v9→v10 release driver: it arms the release targets and walks
-a fixed step order (verify → review → assessment → release → tag → CI → install both surfaces →
-`surfaces_live`), recording every command as a durable bootstrap event. It is **not a plan task and not an
-`mp` verb** — `status` must report the pass complete through `surfaces_live` before `mp finish` begins, and
-`arm --step=gate` / `record --step=gate` run inside `branch_finish` handling before `--choice=merge`.

@@ -216,7 +216,7 @@ The L2 execute path runs **one wave per `mp dispatch-wave` launch**:
 
 - `pipeline(tasks, implement, review)` is **non-barrier**: a task's review starts the moment its implement finishes.
 - Implementation is **inline-only** via native spawn descriptors (no separate implementer agent path). Each implementer runs the task's `verify_commands` and returns a digest citing real output.
-- Review is **config-gated and class-resolved**: it runs only when the bundle's review is armed (`state.review.adversary`, which `mp prepare-wave` surfaces to the L2 path as the `"on"` payload it gates on), and the wave dispatcher resolves the `adversary` class from the routing policy (breaker role, frontier lane; adversarial panel for cross-vendor coverage) — `agents/mp-adversarial-reviewer.md` is the contract document for that review, not a runtime-named file.
+- Review is **config-gated and class-resolved**: it runs only when the bundle's review is armed (`state.review.adversary`, which `mp prepare-wave` surfaces to the L2 path as the `"on"` payload it gates on), and the wave dispatcher resolves the `adversary` class through model-free host-native dispatch (breaker role; an adversarial panel when the host supplies cross-vendor coverage) — `agents/mp-adversarial-reviewer.md` is the contract document for that review, not a runtime-named file.
 
 After the wave barrier, L1 runs **D6 scope verification**:
 
@@ -372,10 +372,6 @@ Codex can host the command via `/masterplan:masterplan` through `skills/masterpl
 - The orchestrator runs `mp detect-host --agent-is-codex` at boot.
 - A Codex host (`isCodex`) lacks Claude Code's Workflow tool, so waves run on the foreground-sequential path (`mp continue --codex-suppressed`) instead of a background workflow launch.
 - Persisted review config (`state.review.adversary`, or legacy `state.codex.{routing,review}`) in `state.yml` continues to apply to Claude Code runs unaffected. Whole-branch adversary review runs the same on either host — on Pi it dispatches model-free challenge intent from C1 (`MP_DISPATCH_MAP` / `~/.pi/workflows/dispatch-map.json`) through the governed boundary, and on Claude Code / Codex it uses host-native selection, so there is no Codex recursion to suppress.
-
-## The v10 Bootstrap Boundary
-
-v10.0.0 is released through a **one-off bootstrap driver** (`scripts/bootstrap-v10.mjs`) rather than a normal run: it arms the release targets, walks a fixed step order (verify → review → assessment → release → tag → CI → install both surfaces → `surfaces_live`), and records every command as a durable `bootstrap_armed` / `bootstrap_step` / `bootstrap_pass` event on the run bundle. The bootstrap stage is **not a plan task and not an `mp` verb** — it runs at the branch-finish boundary: `node scripts/bootstrap-v10.mjs status` must report the pass complete through `surfaces_live` before `mp finish` begins, and `arm --step=gate` / `record --step=gate` execute inside the `branch_finish` handling before `--choice=merge` (the `gate` step is the only bootstrap step permitted after finish begins). The bootstrap rows record `required_successor {slug: v10-validation, reason}` through the pinned v9 `mp event` before `mp finish` on the current run.
 
 ---
 

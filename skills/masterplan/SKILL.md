@@ -5,7 +5,7 @@ description: "Use masterplan on non-CC hosts (Pi primary, Codex-compatible): /ma
 
 ## Central agent policy
 
-AUQ, Serena, Hindsight, context-mode, and agent policy is centralized in `AGENTS.md` (model-free C1 discovery uses `MP_DISPATCH_MAP`, else `~/.pi/workflows/dispatch-map.json`; fleet policy at `/srv/workflows/policy/dispatch.md`). This skill must not duplicate or override dispatch rules. User-facing choices must use `ask_user_question` / `AskUserQuestion`, never prose questions.
+AUQ and agent policy follow the host's configured dispatch and structured-question policy when one is present, and otherwise this plugin's own rules (model-free C1 discovery uses `MP_DISPATCH_MAP`, else `~/.pi/workflows/dispatch-map.json`; selection is host-native). This skill must not duplicate or override that policy. User-facing choices must use `ask_user_question` / `AskUserQuestion`, never prose questions.
 
 
 # Generic entrypoint for Superpowers Masterplan (Pi primary, Codex-compatible)
@@ -54,7 +54,7 @@ waves stay sequential in this session with no recursive spawning (adaptation bel
 ## Source of truth (v8 clean-core layout)
 
 As of v8, `commands/masterplan.md` is a **self-contained** thin orchestrator
-(~800 lines) that sequences the whole workflow inline — there are **no**
+that sequences the whole workflow inline — there are **no**
 `parts/` phase files to lazy-load. The deterministic decisions live in
 `lib/*.mjs` behind `bin/masterplan.mjs` subcommands (invoked as `mp`), and
 `doctor` is `bin/doctor.mjs` + the `lib/doctor/*.mjs` modules. Load the command
@@ -208,18 +208,21 @@ does not) — watch it at gates and compact when it recommends the threshold.
 - **Tools:** use the native fleet tools directly — `read`/`bash`/`edit`/`write`
   for file work (no translation layer), `ask_user_question` for every
   user-facing choice (never prose questions), `todo` for task tracking.
-- **Planning suppression:** Pi has no Claude Code Workflow handles. Runs with
-  `PI_CODING_AGENT=true` are forced onto the serial planning path
-  (`planning_mode: serial` in the `resume-phase` op) — this is automatic; the
-  parallel plan fan-out is CC-only.
+- **Planning:** `PI_CODING_AGENT=true` forces serial planning in
+  `bin/masterplan.mjs` (`shouldSuppressWorkflow`): the `resume-phase` op
+  carries `planning_mode: serial`. That matches the binary; do not send a Pi
+  session down the parallel plan fan-out.
 - **Wave execution:** `dispatch_fabric` ops come back on Pi like every host.
-  Launch `op.tasks` from `op.cwd` with Pi's parallel subagent API — one
-  bounded, self-contained brief per task (its `files` scope, its verifies, its
-  digest contract), fan out the independent ones concurrently, honor each
-  task's `files` scope as its write boundary, then assemble the standard
-  per-task digest array and feed it to `mp record-result` exactly as the §2 op
-  table describes. Sequential single-task execution is fine for one-task waves
-  or when tasks share mutable state.
+  Pi can run parallel waves via Pi's `workflow` tool when orchestration or
+  workflows are active, or via `subagent`. Governed Pi `workflow` roles use
+  the host's canonical roster roles (`builder`, `breaker`, `judge`, and the
+  rest of that roster); `mp-*` briefs supply the task contracts. Launch from
+  `op.cwd`, one bounded brief per task (its `files` scope, its verifies, its
+  digest contract), honor each task's `files` scope as its write boundary,
+  then assemble the standard per-task digest array and feed it to
+  `mp record-result` exactly as the §2 op table describes. Sequential
+  single-task execution is fine for one-task waves or when tasks share
+  mutable state.
 - **Resume hints:** tell the user to ask in normal chat, e.g.
   `Use masterplan execute docs/masterplan/<slug>/state.yml` — there is no
   slash-command form on Pi.
@@ -271,18 +274,15 @@ dispatch to Codex from inside a Codex-hosted masterplan run. Codex host
 review-suppression is only about recursive dispatch and review. When a Codex
 `request_user_input` gate returns an answer label, treat that as explicit
 interactive selection evidence even when it is the first/recommended option and
-no free-form note is present. Follow the command prompt's
-`codex_host_gate_continuation` rule for continuation answers and keep moving for
-`full` / `execute` flows until a true halt gate, sensitive live-auth blocker, or
-actual Codex host budget stop fires.
+no free-form note is present. Continuation answers follow the command prompt's
+gate rules; keep moving for `full` / `execute` flows until a true halt gate,
+sensitive live-auth blocker, or actual Codex host budget stop fires.
 
-### Codex native goal bridge
+### Host goal tools
 
-Codex native goal support is a pursuit wrapper for Masterplan plans, not a
-Masterplan verb. After a plan exists, follow the command prompt's Codex native
-goal pursuit contract: use `get_goal` to inspect the active thread goal, create
-one with `create_goal` when an in-progress `state.yml` has no matching goal, and
-call `update_goal(status="complete")` only after Masterplan's own completion
-finalizer proves the plan is complete. Do not run `/goal`, `$goal`, or `goal` in
-shell-command mode; those are host UI inputs, not executables. `state.yml`
-remains authoritative for task position and recovery.
+If the host exposes native goal tools such as `get_goal` / `update_goal`, they
+are a pursuit wrapper around the masterplan run, not a masterplan verb.
+`state.yml` stays authoritative for task position and recovery. Inspect an
+already-open host goal; mark that host goal complete only after masterplan's
+finalizer proves completion. Do not invent a goal when the host has no such
+tools, and do not run `/goal`, `$goal`, or `goal` in shell-command mode.

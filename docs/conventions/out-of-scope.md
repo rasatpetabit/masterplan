@@ -1,7 +1,7 @@
 # Rejected-idea knowledge base (`.out-of-scope/`)
 
 Convention grafted from mattpocock/skills' `triage` skill during the 2026-07-28
-behavior-skills adoption (`/srv/dev/ai/behavior-skills`).
+triage-skill adoption.
 
 ## Name disambiguation (read this first)
 

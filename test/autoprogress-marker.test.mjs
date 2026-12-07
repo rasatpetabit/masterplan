@@ -57,7 +57,7 @@ test('execution review hands off the verified artifact without recapturing the d
 
 test('the §2d carve-out paragraph exists and still teaches the literal marker token', () => {
   assert.ok(flat(CARVE_OUT).includes('**`<mp-autoprogress>`**'), 'the marker token itself must stay taught');
-  assert.ok(flat(CARVE_OUT).includes('auq-guard.sh'), 'the global Stop guard the marker stands down must stay named');
+  assert.ok(flat(CARVE_OUT).includes("the host's turn-end / AUQ Stop guard (if configured)"), 'the host Stop guard the marker stands down must stay named');
 });
 
 test('the marker is valid only on a close with a live handoff', () => {

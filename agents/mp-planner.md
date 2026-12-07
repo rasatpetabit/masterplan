@@ -30,6 +30,9 @@ artifact writes all happen here too.
 You read `spec.md` and `goals.md` (both supplied as quoted data alongside the repo). Plan
 fidelity is judged against the Intent (in `goals.md`) and the approved spec.
 
+Deliver an early working vertical slice — a path a user can exercise — before speculative
+subsystems, wrappers, or extra services. Do not add a subsystem or abstraction the spec does not require.
+
 ## Architecture invariants
 - You are the **sole producer of `plan.index.json`** — the structured artifact the
   whole pipeline keys on. Write it directly into the run-bundle dir; never
@@ -91,28 +94,28 @@ these exact keys:
 | field | type | meaning |
 |---|---|---|
 | `id` | **integer**, 1-based, unique | Task identity. Propagates verbatim into `state.yml`; `markTask` matches it with strict `===`. MUST be an integer, not `"1"`. |
-| `description` | string (required) | What the task does. `routing.mjs` scans **this field** for design-judgment and sensitive verbs. |
+| `description` | string (required) | What the task does. The loader reads **this field**. |
 | `wave` | **integer ≥ 0** | Tasks sharing a wave run as one `parallel()` batch. A dependency ⇒ a higher wave number. |
-| `files` | array of repo-relative paths | Declared write scope. `> 3` files ⇒ mechanically-ineligible by heuristic. |
-| `verify_commands` | array of shell strings | Commands that prove the task. **Empty ⇒ mechanically-ineligible.** |
-| `codex` | **string** `"ok"` \| `"no"` \| `null` | Routing override. `null` ⇒ let the heuristic decide. |
-| `sensitive` | bool (optional) | `true` ⇒ mechanically-ineligible. Also auto-detected from `description`. |
-| `conversational` | bool (optional) | `true` ⇒ mechanically-ineligible. |
+| `files` | array of repo-relative paths | Declared write scope. Keep it tight; same-wave tasks must be file-disjoint. |
+| `verify_commands` | array of shell strings | Commands that prove the task. Empty leaves the task unverifiable. |
+| `codex` | **string** `"ok"` \| `"no"` \| `null`, or omit | Legacy optional field. Inert: gates no runtime behavior. Omit it on new tasks. |
+| `sensitive` | bool (optional) | Legacy hint. Does not change dispatch. |
+| `conversational` | bool (optional) | Legacy hint. Does not change dispatch. |
 | `spec_refs` | array of strings (optional) | Provenance back into `spec.md`. |
 | `goals` | array of strings (optional) | Legacy goal annotations (from older plans); new plans omit this field or leave it empty. Ignored by `mp validate-plan-index`. |
 
 ### Three silent-fallthrough traps (these fail by doing the WRONG thing, not by erroring)
-1. **`codex` is a STRING, never a boolean.** `routing.mjs` tests `task.codex === 'no'`
-   / `=== 'ok'`. A legacy boolean `false` matches neither → it silently falls through
-   to the heuristic. Emit `"no"` / `"ok"` / `null`.
-2. **`description`, not `name`.** Routing scans `task.description`. A judgment task
-   carried under a `name:` key leaves its design verb invisible → wrongly routed.
+1. **New tasks omit `codex`.** If a legacy value is present it must be a STRING
+   (`"ok"` / `"no"` / `null`), never a boolean — `validatePlanIndex` rejects a boolean
+   or object. The field gates no runtime behavior; do not classify new tasks with it.
+2. **`description`, not `name`.** The loader reads `task.description`. A task carried
+   only under `name:` has an empty description. This is not a routing classification.
 3. **`wave` and `id` are integers, not strings.** A string `wave` fails the
    `Number.isInteger` guard in `seed-tasks` / `backfill-waves` / `set-active-run`
    (hard crash on write); a string `id` becomes a phantom-write throw in `markTask`.
 
 (`idx`→`id` and `parallel_group`→`wave` are bridged as read-only aliases by
-`applyPlanIndex`. The legacy `name` field is **not read anywhere** in v8 — routing
+`applyPlanIndex`. The legacy `name` field is **not read anywhere** in v8 — the loader
 falls back to `title`, never `name` — so a task carrying only `name` reads as an empty
 description, which is trap #2. Emit the canonical names.)
 
@@ -143,13 +146,11 @@ HTML is trusted. The object is fully omittable — old bundles without it stay v
 `{purpose, problem, solution}` contract the parallel `merge-plan-fragments --meta` path emits.
 
 ## Routing annotations
-- `codex: "ok"` only for mechanical, well-bounded work: ≤ 3 files, concrete
-  `verify_commands`, no design judgment.
-- `codex: "no"` for anything needing taste, cross-file reasoning, or touching
-  secrets / auth / production / schema migrations.
-- `null` to defer to `lib/dispatch/routing.mjs`'s heuristic.
-- Phrase `description` so a genuine design task literally contains a judgment verb
-  (consider / decide / choose between / design / explore) — routing keys on those.
+- Omit `codex` on new tasks. It is a legacy optional field and gates no runtime behavior.
+  Do not apply `"ok"` / `"no"` heuristics. A value kept for an older index must still be
+  the string `"ok"`, `"no"`, or `null`.
+- Phrase `description` for the person who will carry out the task. A judgment verb is
+  useful when the task really is a decision; it is not a routing key.
 
 ## Output shape
 1. Write `plan.md` (the human-readable plan) into the run-bundle dir.
@@ -161,7 +162,7 @@ HTML is trusted. The object is fully omittable — old bundles without it stay v
        ## Plan written
        - tasks: <N>
        - waves: <M>  (wave 0: 1,2,3 · wave 1: 4 · …)
-       - codex: <k ok> / <j no> / <rest null→heuristic>
+       - codex: omitted (legacy field; inert)
        - warnings: <e.g. "task 4 has no verify_commands → will route inline"> or "none"
 
 ## Fail rule (fail-closed, never fabricate)
@@ -172,10 +173,3 @@ never write `state.yml`. A NON-EMPTY draft that violates the declared plan contr
 (schema, field types, annotation vocabulary) after one repair pass is a failure, not
 material to patch into validity: write NOTHING and surface it loudly — never supply
 the missing judgment yourself off-lane.
-
-## Yocto / yanos-builder image plans
-
-For image/bring-up plans, follow `docs/conventions/plan-annotations.md` §
-"Yocto / yanos-builder image tasks": observable verify[], preflight/lint
-wave 0, founding-ask boot/smoke hygiene. Point implementers at yanos-os
-`docs/conventions/image-bringup-agent.md`.

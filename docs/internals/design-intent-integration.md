@@ -1,12 +1,13 @@
 # Design-intent integration — the masterplan host contract
 
 > How masterplan's intent interview (`mp interview`, spec §5) and the installed
-> `/intent` skill (behavior-skills) divide the work, and how the skill revision
+> `/intent` skill divide the work, and how the skill revision
 > masterplan verifies against is pinned. Primary sources: the run bundle's `spec.md` §5
 > (interview protocol) and §5.5 (schema ownership, snapshot, and skill identity), the
 > design draft `design-intent-integration-draft.md`,
-> and the decision of record in behavior-skills
-> `docs/superpowers/specs/2026-09-05-design-intent-design.md` §5 (DECIDED, 2026-09-05).
+> and the decision of record in the `/intent` skill repository
+> (`docs/superpowers/specs/2026-09-05-design-intent-design.md` §5, DECIDED, 2026-09-05),
+> pinned by `policy/design-intent-skill.json`.
 
 ## Why two implementations stopped being the design
 
@@ -109,9 +110,9 @@ CD-7) — records:
 
 | Field | Meaning |
 |---|---|
-| `repo` | absolute path of the behavior-skills repository |
-| `skill_path` | repo-relative skill directory (`skills/productivity/intent`) |
-| `commit` | the 40-hex behavior-skills commit the integration is verified against |
+| `repo` | absolute path of the `/intent` skill repository |
+| `skill_path` | repo-relative skill directory (`skills/intent`) |
+| `commit` | the 40-hex `/intent` skill commit the integration is verified against |
 | `manifest_digest` | the recomputed skill identity over the closed file set at that commit |
 | `host_contract_version` / `schema_format_version` | the manifest's declared versions |
 
@@ -155,7 +156,7 @@ follows to the real surfaces.
 
 - **Pin:** `policy/design-intent-skill.json` (repo-side under `policy/`).
   `test/design-intent-host-contract.test.mjs` recomputes the identity over the pinned
-  behavior-skills commit's tree and compares against the pin's `manifest_digest`.
+  `/intent` skill commit's tree (the `policy/design-intent-skill.json` pin) and compares against the pin's `manifest_digest`.
 - **Identity mechanics:** `lib/schema-snapshot.mjs` (`captureSchemaSnapshot`,
   `computeSkillIdentity`) — the module behind the `SCHEMA_SNAPSHOT_MODULE_OPS` seam
   (`lib/interview.mjs` `registerSchemaSnapshotModule`). Every guard failure is named from
