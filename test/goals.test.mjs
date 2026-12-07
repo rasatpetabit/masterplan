@@ -321,7 +321,7 @@ function goodFinalReceipt(overrides = {}) {
     deploy_chain_hash: 'sha256:chain',
     live_check_digest: 'sha256:live',
     dispatch_id: 'disp-1',
-    model: 'gpt-5.5',
+    model: 'assessor-model-a',
     output_tokens: 512,
     ts: '2026-07-01T00:00:00Z',
     ...overrides,

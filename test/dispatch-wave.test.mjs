@@ -998,7 +998,7 @@ test('native spawn descriptors carry the wave worktree as cwd (e2e finding 2)', 
     tasks: [{ id: 1, class: 'masterplan-implementation', files: ['src/a.txt'] }],
     descriptors: [{ repo: '/tmp/wt/toy', files: ['src/a.txt'], verify_commands: [] }],
     token: 'tok',
-    _resolve: () => ({ lane: 'agentic', model: 'litellm/grok-4.6', agent: 'builder', effort: 'high', capability: 'edit', writes: true, panel: null, resolved: true, reason: null }),
+    _resolve: () => ({ lane: 'agentic', model: 'vendor-a/model-a', agent: 'builder', effort: 'high', capability: 'edit', writes: true, panel: null, resolved: true, reason: null }),
   });
   assert.equal(plan.tasks[0].cwd, '/tmp/wt/toy');
 });
@@ -1008,7 +1008,7 @@ test('an explicit cwd still wins over repo', () => {
     tasks: [{ id: 1, class: 'masterplan-implementation', files: [] }],
     descriptors: [{ cwd: '/explicit', repo: '/tmp/wt/toy' }],
     token: 'tok',
-    _resolve: () => ({ lane: 'agentic', model: 'litellm/grok-4.6', agent: 'builder', effort: 'high', capability: 'edit', writes: true, panel: null, resolved: true, reason: null }),
+    _resolve: () => ({ lane: 'agentic', model: 'vendor-a/model-a', agent: 'builder', effort: 'high', capability: 'edit', writes: true, panel: null, resolved: true, reason: null }),
   });
   assert.equal(plan.tasks[0].cwd, '/explicit');
 });
@@ -1018,7 +1018,7 @@ test('cwd stays null when the descriptor names no locus at all', () => {
     tasks: [{ id: 1, class: 'masterplan-implementation', files: [] }],
     descriptors: [{}],
     token: 'tok',
-    _resolve: () => ({ lane: 'agentic', model: 'litellm/grok-4.6', agent: 'builder', effort: 'high', capability: 'edit', writes: true, panel: null, resolved: true, reason: null }),
+    _resolve: () => ({ lane: 'agentic', model: 'vendor-a/model-a', agent: 'builder', effort: 'high', capability: 'edit', writes: true, panel: null, resolved: true, reason: null }),
   });
   assert.equal(plan.tasks[0].cwd, null, 'absence is reported, never invented');
 });

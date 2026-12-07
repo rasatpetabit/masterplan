@@ -126,7 +126,7 @@ const FULL_JOB_RESULT = {
   attempt: 1,
   status: 'accepted',
   base: 'abc1234',
-  artifact_ref: '/var/lib/petabit-qwen-queue/jobs/42/patch.diff',
+  artifact_ref: '/var/lib/example-queue/jobs/42/patch.diff',
   patch_sha256: 'deadbeef',
   files_changed: ['src/foo.js', 'src/bar.js'],
   summary: 'Fixed the failing test by correcting the regex.',

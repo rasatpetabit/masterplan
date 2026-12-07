@@ -1858,7 +1858,7 @@ test('F4 regression: the spec gate verbs demand coverage + artifact binding on a
   const hashInfo = JSON.parse(run(['gate-hash', `--state=${fx.statePath}`, '--gate=spec']).stdout);
   const identityOnlyReceipt = {
     status: 'done', gate: 'spec', hash: hashInfo.hash, artifacts: hashInfo.artifacts,
-    dispatch_id: 'disp-gate-1', provider: 'openai', model: 'gpt-x', output_tokens: 512,
+    dispatch_id: 'disp-gate-1', provider: 'vendor-a', model: 'model-a', output_tokens: 512,
     ts: '2026-09-06T00:00:00Z', digest: 'reviewed the artifacts',
   };
   const refused = run(['record-gate-review', `--state=${fx.statePath}`, '--gate=spec',
@@ -1925,7 +1925,7 @@ test('F4 regression: the spec gate verbs demand coverage + artifact binding on a
       hash: amendedHashInfo.hash,
       count: 0,
       receipt: {
-        dispatch_id: 'disp-gate-1', provider: 'openai', model: 'gpt-x',
+        dispatch_id: 'disp-gate-1', provider: 'vendor-a', model: 'model-a',
         output_tokens: 512, ts: '2026-09-06T00:00:00Z',
       },
       base: 'main',

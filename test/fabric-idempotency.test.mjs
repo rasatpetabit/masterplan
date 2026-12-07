@@ -34,7 +34,7 @@ const body = () => ({
 const specArgs = () => ({
   body: body(),
   context: { wave: 2, run: 'agentic-platform-unification' },
-  workerConfig: { class: 'bounded-edit', tier: 'qwen36-27b' },
+  workerConfig: { class: 'bounded-edit', tier: 'tier-a' },
 });
 
 const fpArgs = () => ({
@@ -80,7 +80,7 @@ test('canonicalHash is a 64-char sha256 hex and stable under reordering', () => 
 test('computeTaskSpecHash is stable under key reordering of body/context/config', () => {
   const h1 = computeTaskSpecHash(specArgs());
   const reordered = {
-    workerConfig: { tier: 'qwen36-27b', class: 'bounded-edit' },
+    workerConfig: { tier: 'tier-a', class: 'bounded-edit' },
     context: { run: 'agentic-platform-unification', wave: 2 },
     body: {
       verify_commands: ['node --test test/fabric-idempotency.test.mjs'],
@@ -105,7 +105,7 @@ test('computeTaskSpecHash changes when context or workerConfig changes', () => {
   ctx.context = { wave: 3, run: 'agentic-platform-unification' };
   assert.notEqual(base, computeTaskSpecHash(ctx));
   const cfg = specArgs();
-  cfg.workerConfig = { class: 'agentic-loop', tier: 'glm-5.2' };
+  cfg.workerConfig = { class: 'agentic-loop', tier: 'tier-b' };
   assert.notEqual(base, computeTaskSpecHash(cfg));
 });
 

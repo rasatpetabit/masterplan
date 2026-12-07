@@ -2387,7 +2387,7 @@ test('gate: --review-json builds the receipt from reviewers[] provenance', () =>
   fs.writeFileSync(reviewFile, JSON.stringify({
     final_verdict: 'rework',
     findings: [],
-    reviewers: [{ reviewer: 'adversary', verdict: 'rework', provider: 'dispatch-adversary', model: 'gpt-5.6-sol', dispatch_id: 'chatcmpl-1', output_tokens: 7104 }],
+    reviewers: [{ reviewer: 'adversary', verdict: 'rework', provider: 'dispatch-adversary', model: 'review-model-a', dispatch_id: 'chatcmpl-1', output_tokens: 7104 }],
   }));
   const notes = path.join(dir, 'digest.md');
   fs.writeFileSync(notes, 'operator adjudication of the findings\n');
@@ -2408,7 +2408,7 @@ test('gate: --review-json refuses a review that predates the artifacts it would 
   const dir = path.dirname(p);
   const reviewFile = path.join(dir, 'review.json');
   fs.writeFileSync(reviewFile, JSON.stringify({
-    reviewers: [{ provider: 'dispatch-adversary', model: 'gpt-5.6-sol', dispatch_id: 'chatcmpl-1', output_tokens: 10 }],
+    reviewers: [{ provider: 'dispatch-adversary', model: 'review-model-a', dispatch_id: 'chatcmpl-1', output_tokens: 10 }],
   }));
   const notes = path.join(dir, 'digest.md');
   fs.writeFileSync(notes, 'notes\n');

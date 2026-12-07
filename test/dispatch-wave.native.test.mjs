@@ -71,48 +71,6 @@ after(() => {
   }
 });
 
-// Historical policy fixture retained for older result-ingestion fixtures; C1 dispatch tests use dispatchFixture above.
-const POLICY_FIXTURE = {
-  lanes: {
-    agentic: { model: 'litellm/grok-4.6', ctx: 500000, cost: 'medium' },
-    frontier: { model: 'litellm/gpt-5.6-sol', ctx: 372000, cost: 'high' },
-    broad: { model: 'litellm/qwen3.8-max', ctx: 983616, cost: 'medium' },
-    longform: { model: 'litellm/gemini-3.1-pro-preview', ctx: 1048576, cost: 'medium' },
-  },
-  agents: {
-    builder: { tier: 'medium', writes: true },
-    breaker: { tier: 'big', writes: false },
-  },
-  classes: {
-    'bounded-edit': { agent: 'builder', lane: 'agentic', cap: 'edit', effort: 'high' },
-    adversary: { agent: 'breaker', lane: 'frontier', cap: 'review', effort: 'xhigh', panel: 'adversarial' },
-    unknown: { agent: 'builder', lane: 'agentic', cap: 'chat', effort: 'high' },
-  },
-  tiers: { small: { lane: 'agentic' }, medium: { lane: 'agentic' }, big: { lane: 'frontier' } },
-  panels: {
-    adversarial: {
-      members: [
-        { lane: 'frontier', model: 'litellm/gpt-5.6-sol' },
-        { lane: 'broad', model: 'litellm/qwen3.8-max' },
-        { lane: 'longform', model: 'litellm/gemini-3.1-pro-preview' },
-      ],
-      quorum: 2,
-    },
-  },
-  workflow: { defaultClass: 'unknown' },
-};
-
-const NATIVE_EDIT = {
-  lane: 'agentic',
-  model: 'litellm/grok-4.6',
-  effort: 'high',
-  capability: 'edit',
-  agent: 'builder',
-  writes: true,
-  panel: null,
-  resolved: true,
-  reason: null,
-};
 
 const CONSTRAINTS = {
   stakes: 'critical', raiseTier: 'frontier', raiseEffort: 'xhigh',
