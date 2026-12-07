@@ -63,7 +63,12 @@ real complete verdict through `mp finish-step --review-done --review-count=<n>
 --review-reviewer=<observed identity>`. The digest remains file-transported;
 observed service identity comes from the receipt. Unavailable/exhausted reviews
 and inconclusive panels remain blocked, never an alternate reviewer success or
-automatic skip. The `branch_finish` review line retains the real reviewer/digest.
+automatic skip. On a configured host dispatch map, `mp finish-step --review-not-needed
+--review-reason="<risk rationale>"` records that a whole-branch review is not required
+at the current HEAD (refused when stakes are critical, a non-approving review already
+exists at that HEAD, or the host has no dispatch map). A moved HEAD re-arms the review.
+The `branch_finish` review line retains the real reviewer/digest, or the risk-sizing
+reason when the review was not needed.
 
 ## `retro`
 **Deprecated alias** for `finish --retro-only` — prints a one-line rename notice, then runs it.

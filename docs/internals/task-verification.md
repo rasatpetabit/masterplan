@@ -151,9 +151,12 @@ The harness review record is projected by `lib/task-review.mjs` into the **canon
 
 A newly submitted receipt is checked before that projection. `approve` with blocking
 findings, and `rework` with none, are malformed: the review blocks and the task is not
-recorded. `reject` with no blocking findings stays valid. The fleet reviewer shape
-(`disposition`, `blockers[]`, `advisories[]`) is not accepted at this boundary: a receipt
-without `final_verdict` is malformed. Stored events are not put through this check.
+recorded. `reject` with no blocking findings stays valid. A pure fleet reviewer receipt
+(`disposition`, `blockers[]`, `advisories[]`, non-negative integer `regions_unreviewed`)
+is accepted at this boundary and mapped onto that canonical shape (`accept` → `approve`,
+`revise` → `rework`, `reject` → `reject`, `inconclusive` → `error`). A receipt that mixes
+fleet keys with `final_verdict`, `findings`, or `blocking_findings` fails closed. Stored
+events are not put through this check.
 
 `recordWaveResult` consumes that projection only (never prose). Wave-gate mapping:
 

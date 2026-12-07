@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { selectReentry, reentryEventTypes, buildTaskReviewEvent, KINDS, TASK_REVIEW_TYPES } from '../lib/reentry-guard.mjs';
+import { selectReentry, reentryEventTypes, buildTaskReviewEvent, KINDS, TASK_REVIEW_TYPES, sanitizeNotNeededSummary, REVIEW_SUMMARY_AUDIT_RE } from '../lib/reentry-guard.mjs';
 
 const HASH = 'sha256:deadbeef';
 const HEAD = 'aaaa111';
@@ -829,23 +829,119 @@ test('reentryEventTypes: exact type families and skip polarity per kind', () => 
   assert.deepEqual(reentryEventTypes('artifact-hash', 'spec'), {
     done: ['spec_adversary_review'],
     skipped: ['spec_adversary_review_skipped'],
+    notNeeded: ['spec_adversary_review_not_needed'],
     skipSatisfies: true,
   });
   assert.deepEqual(reentryEventTypes('artifact-hash', 'plan'), {
     done: ['plan_adversary_review'],
     skipped: ['plan_adversary_review_skipped'],
+    notNeeded: ['plan_adversary_review_not_needed'],
     skipSatisfies: true,
   });
   assert.deepEqual(reentryEventTypes('head-sha'), {
     done: ['codex_review', 'adversary_review'],
     skipped: ['codex_review_skipped', 'adversary_review_skipped'],
+    notNeeded: ['adversary_review_not_needed'],
     skipSatisfies: false,
   });
   assert.deepEqual(reentryEventTypes('run+task+sha'), {
     done: ['task_adversary_review'],
     skipped: ['task_adversary_review_skipped'],
+    notNeeded: [],
     skipSatisfies: false,
   });
+});
+
+test('artifact-hash: a risk-sized not-needed record satisfies spec and plan at that exact hash', () => {
+  for (const [gate, type] of [['spec', 'spec_adversary_review_not_needed'], ['plan', 'plan_adversary_review_not_needed']]) {
+    const text = lines({
+      type,
+      data: { hash: HASH, reason: 'docs-only wording', base: 'main', identity: { goals_hash: 'g1' } },
+      summary: `${gate} adversary-review not needed (risk-sized) — docs-only wording`,
+    });
+    assert.deepEqual(
+      selectReentry(text, { kind: 'artifact-hash', gate, key: HASH }),
+      {
+        present: true,
+        status: 'not-needed',
+        digest: 'docs-only wording',
+        count: null,
+        base: 'main',
+        review: null,
+        identity: { goals_hash: 'g1' },
+        reason: 'docs-only wording',
+      },
+    );
+    assert.deepEqual(selectReentry(text, { kind: 'artifact-hash', gate, key: 'sha256:other' }), ABSENT);
+  }
+});
+
+test('artifact-hash: intent_identity and identity both surface, and intent_identity wins when both are set', () => {
+  const tuple = { goals_hash: 'g-intent', reconciliation_digest: 'sha256:aa' };
+  const other = { goals_hash: 'g-other' };
+  const onlyIntent = lines({
+    type: 'spec_adversary_review_not_needed',
+    data: { hash: HASH, reason: 'wording', intent_identity: tuple },
+  });
+  assert.deepEqual(selectReentry(onlyIntent, { kind: 'artifact-hash', gate: 'spec', key: HASH }).identity, tuple);
+  const both = lines({
+    type: 'spec_adversary_review_not_needed',
+    data: { hash: HASH, reason: 'wording', intent_identity: tuple, identity: other },
+  });
+  assert.deepEqual(selectReentry(both, { kind: 'artifact-hash', gate: 'spec', key: HASH }).identity, tuple);
+  assert.equal(REVIEW_SUMMARY_AUDIT_RE.test(sanitizeNotNeededSummary('adversary review and codex review')), false);
+  assert.equal(sanitizeNotNeededSummary('adversary review and codex review'), 'adversary-review and codex-review');
+});
+
+test('artifact-hash: the newest not-needed or done event at the hash wins', () => {
+  const olderDone = {
+    type: 'spec_adversary_review',
+    data: { hash: HASH, count: 4 },
+    note: 'old findings',
+  };
+  const newerSized = {
+    type: 'spec_adversary_review_not_needed',
+    data: { hash: HASH, reason: 'risk fell' },
+  };
+  assert.equal(
+    selectReentry(lines(olderDone, newerSized), { kind: 'artifact-hash', gate: 'spec', key: HASH }).status,
+    'not-needed',
+  );
+  assert.equal(
+    selectReentry(lines(newerSized, olderDone), { kind: 'artifact-hash', gate: 'spec', key: HASH }).status,
+    'done',
+  );
+});
+
+test('head-sha: adversary_review_not_needed satisfies that sha; a skip still does not', () => {
+  const skip = lines({ type: 'adversary_review_skipped', data: { sha: HEAD, reason: 'outage' } });
+  assert.deepEqual(selectReentry(skip, { kind: 'head-sha', key: HEAD }), ABSENT);
+  const sized = lines({
+    type: 'adversary_review_not_needed',
+    data: { sha: HEAD, base: 'main', reason: 'comment-only diff' },
+    summary: 'adversary-review not needed (risk-sized) — comment-only diff',
+  });
+  assert.deepEqual(selectReentry(sized, { kind: 'head-sha', key: HEAD }), {
+    present: true,
+    status: 'not-needed',
+    digest: 'comment-only diff',
+    count: null,
+    base: 'main',
+    review: null,
+    reason: 'comment-only diff',
+  });
+  assert.deepEqual(selectReentry(sized, { kind: 'head-sha', key: 'other' }), ABSENT);
+});
+
+test('run+task+sha: a not-needed type is not a per-task opt-out', () => {
+  const text = lines({
+    type: 'task_adversary_review_not_needed',
+    data: { run: 'r', task: '1', sha: HEAD, reason: 'no' },
+  });
+  assert.deepEqual(
+    selectReentry(text, { kind: 'run+task+sha', key: { run: 'r', task: '1', sha: HEAD } }),
+    ABSENT,
+  );
 });
 
 test('round-trips a structured canonical task review', () => {

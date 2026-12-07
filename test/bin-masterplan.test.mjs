@@ -2256,6 +2256,98 @@ test('gate: --status=skipped requires both --reason and a non-empty --digest-fil
   assert.match(emptyDigest.stderr, /empty/);
 });
 
+function policyEnv(configured) {
+  const home = tmpDir('mp-review-policy-');
+  const env = {
+    ...process.env,
+    HOME: home,
+    CLAUDE_CODE_SESSION_ID: process.env.CLAUDE_CODE_SESSION_ID ?? 'mp-bin-test-hermetic-session',
+  };
+  delete env.MP_DISPATCH_MAP;
+  delete env.MP_ROUTING_POLICY;
+  delete env.PI_CODING_AGENT;
+  if (configured) {
+    const dest = path.join(home, '.pi', 'workflows');
+    fs.mkdirSync(dest, { recursive: true });
+    fs.copyFileSync(fileURLToPath(new URL('./fixtures/dispatch-map.json', import.meta.url)), path.join(dest, 'dispatch-map.json'));
+  }
+  return env;
+}
+function runWithEnv(args, env) {
+  const r = spawnSync(process.execPath, [BIN, ...args], { encoding: 'utf8', env });
+  return { status: r.status ?? 1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
+}
+
+test('gate: risk-sized not-needed is refused without a configured dispatch map and accepted with one', () => {
+  const AUDIT = /\b(codex|adversary)\s+review\b/;
+  for (const gate of ['spec', 'plan']) {
+    const make = () => {
+      if (gate === 'plan') return planBundleWithArtifacts();
+      const p = tmpBundle(v8());
+      fs.writeFileSync(path.join(path.dirname(p), 'spec.md'), '# spec\n');
+      return { p, dir: path.dirname(p) };
+    };
+    const refusedBundle = make();
+    const refused = runWithEnv([
+      'record-gate-review', `--state=${refusedBundle.p}`, `--gate=${gate}`, '--status=not-needed', '--reason=comment-only wording',
+    ], policyEnv(false));
+    assert.notEqual(refused.status, 0, refused.stderr);
+    assert.match(refused.stderr, /configured host dispatch map/);
+    assert.match(refused.stderr, /standalone runs keep built-in reviews/);
+
+    const acceptedBundle = make();
+    const emptyReason = runWithEnv([
+      'record-gate-review', `--state=${acceptedBundle.p}`, `--gate=${gate}`, '--status=not-needed', '--reason=   ',
+    ], policyEnv(true));
+    assert.notEqual(emptyReason.status, 0);
+    assert.match(emptyReason.stderr, /reason must be non-empty/);
+
+    const accepted = runWithEnv([
+      'record-gate-review', `--state=${acceptedBundle.p}`, `--gate=${gate}`, '--status=not-needed',
+      '--reason=comment-only wording; no runtime effect',
+    ], policyEnv(true));
+    assert.equal(accepted.status, 0, accepted.stderr);
+    const recorded = JSON.parse(accepted.stdout);
+    assert.equal(recorded.status, 'not-needed');
+    assert.equal(recorded.recorded, `${gate}_adversary_review_not_needed`);
+    const [event] = fs.readFileSync(path.join(acceptedBundle.dir, 'events.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((e) => e.type === recorded.recorded);
+    assert.equal(event.summary, `${gate} adversary-review not needed (risk-sized) — comment-only wording; no runtime effect`);
+    assert.equal(AUDIT.test(event.summary), false, 'risk-sizing summary must not match the adversary-review audit regex');
+    assert.equal(event.data.reason, 'comment-only wording; no runtime effect');
+    assert.equal(event.data.hash, recorded.hash);
+    assert.ok(event.data.policy_source && event.data.policy_source.endsWith('dispatch-map.json'));
+    const status = runWithEnv(['gate-review-status', `--state=${acceptedBundle.p}`, `--gate=${gate}`], policyEnv(true));
+    assert.equal(status.status, 0, status.stderr);
+    assert.equal(JSON.parse(status.stdout).status, 'not-needed');
+
+    if (gate === 'spec') {
+      const passed = runWithEnv(['set-phase', `--state=${acceptedBundle.p}`, '--phase=plan'], policyEnv(true));
+      assert.equal(passed.status, 0, `${passed.stderr}${passed.stdout}`);
+      fs.appendFileSync(path.join(acceptedBundle.dir, 'spec.md'), '\nedited\n');
+      const rearmed = runWithEnv(['gate-review-status', `--state=${acceptedBundle.p}`, '--gate=spec'], policyEnv(true));
+      assert.equal(rearmed.status, 0, `${rearmed.stderr}${rearmed.stdout}`);
+      assert.equal(JSON.parse(rearmed.stdout).present, false);
+      assert.equal(JSON.parse(rearmed.stdout).status, null);
+    } else {
+      const passed = runWithEnv(['load-plan', `--state=${acceptedBundle.p}`, `--plan-index=${acceptedBundle.planIdx}`], policyEnv(true));
+      assert.equal(passed.status, 0, `${passed.stderr}${passed.stdout}`);
+      fs.appendFileSync(path.join(acceptedBundle.dir, 'plan.md'), '\nedited\n');
+      const rearmed = runWithEnv(['gate-review-status', `--state=${acceptedBundle.p}`, '--gate=plan', `--plan-index=${acceptedBundle.planIdx}`], policyEnv(true));
+      assert.equal(rearmed.status, 0, `${rearmed.stderr}${rearmed.stdout}`);
+      assert.equal(JSON.parse(rearmed.stdout).present, false);
+    }
+  }
+});
+
+test('finish-step: --review-not-needed cannot be combined with a done or skipped review answer', () => {
+  const r = run(['finish-step', '--review-not-needed', '--review-done', '--state=/tmp/unused.yml']);
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /cannot be combined/);
+  const skipped = run(['finish-step', '--review-not-needed', '--codex-skipped', '--state=/tmp/unused.yml']);
+  assert.equal(skipped.status, 2);
+  assert.match(skipped.stderr, /cannot be combined/);
+});
+
 test('gate: a recorded skip (with evidence) satisfies the gate — fail-soft', () => {
   const p = tmpBundle(v8());
   fs.writeFileSync(path.join(path.dirname(p), 'spec.md'), '# spec\n');
@@ -2338,6 +2430,239 @@ test('gate: --review-json refuses a degraded review with no reviewer provenance'
   const r = run(['record-gate-review', `--state=${p}`, '--gate=plan', '--status=done', `--review-json=${reviewFile}`, `--digest-file=${notes}`]);
   assert.equal(r.status, 1);
   assert.match(r.stderr, /no reviewer with dispatch_id/);
+});
+
+function ageReviewBeforeArtifacts(statePath, gate, reviewFile) {
+  const dir = path.dirname(statePath);
+  const past = new Date(Date.now() - 60_000);
+  fs.utimesSync(reviewFile, past, past);
+  const older = new Date(Date.now() - 120_000);
+  for (const rel of JSON.parse(run(['gate-hash', `--state=${statePath}`, `--gate=${gate}`]).stdout).artifacts) {
+    fs.utimesSync(path.join(dir, rel), older, older);
+  }
+}
+
+function recordReviewJson(statePath, review) {
+  const dir = path.dirname(statePath);
+  const reviewFile = path.join(dir, 'review.json');
+  const notes = path.join(dir, 'digest.md');
+  fs.writeFileSync(reviewFile, JSON.stringify(review));
+  fs.writeFileSync(notes, 'operator adjudication of the findings\n');
+  ageReviewBeforeArtifacts(statePath, 'plan', reviewFile);
+  return run(['record-gate-review', `--state=${statePath}`, '--gate=plan', '--status=done', `--review-json=${reviewFile}`, `--digest-file=${notes}`]);
+}
+
+test('gate: --review-json accepts a Pi workflow run from observed serving identity', () => {
+  const { p, planIdx } = planBundleWithArtifacts();
+  const ok = recordReviewJson(p, {
+    agents: [{
+      callId: 'run-1:0',
+      status: 'done',
+      model: 'requested-model-must-not-be-used',
+      tokenUsage: { output: 42 },
+      servedModelProvenance: { responses: [
+        { model: '', source: 'empty' },
+        { model: 'review-model-a', source: 'x-litellm-model-id', deploymentMap: '[["model-a","vendor-a","review-model-a","model-a"]]' },
+      ] },
+      verifier_evidence: { payload: { disposition: 'accept', regions_unreviewed: 0, blockers: [], advisories: [] } },
+    }],
+  });
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.equal(run(['load-plan', `--state=${p}`, `--plan-index=${planIdx}`]).status, 0);
+  const event = fs.readFileSync(path.join(path.dirname(p), 'events.jsonl'), 'utf8');
+  assert.match(event, /"provider":"vendor-a"/);
+  assert.match(event, /"model":"review-model-a"/);
+  assert.doesNotMatch(event, /requested-model-must-not-be-used/);
+});
+
+test('gate: --review-json accepts a Pi subagent result from observed serving identity', () => {
+  const { p, planIdx } = planBundleWithArtifacts();
+  const ok = recordReviewJson(p, {
+    model: 'candidate-model-must-not-be-used',
+    execution: { executionId: 'exec-9' },
+    tokenUsage: { output: 11 },
+    servedModelProvenance: { responses: [{ model: 'review-model-b', source: 'provider_stream_event', provider: 'vendor-b' }] },
+    structuredOutput: { disposition: 'revise', regions_unreviewed: 0, blockers: ['fix the gate'] },
+  });
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.equal(run(['load-plan', `--state=${p}`, `--plan-index=${planIdx}`]).status, 0);
+  const event = fs.readFileSync(path.join(path.dirname(p), 'events.jsonl'), 'utf8');
+  assert.match(event, /"dispatch_id":"exec-9"/);
+  assert.match(event, /"provider":"vendor-b"/);
+  assert.match(event, /"model":"review-model-b"/);
+  assert.doesNotMatch(event, /candidate-model-must-not-be-used/);
+});
+
+test('gate: --review-json fails closed without observed Pi serving identity', () => {
+  const { p } = planBundleWithArtifacts();
+  const missing = recordReviewJson(p, {
+    agents: [{ callId: 'run-1:0', status: 'done', model: 'requested-only', tokenUsage: { output: 8 } }],
+  });
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /servedModelProvenance/);
+  const unknown = recordReviewJson(p, {
+    execution: { executionId: 'exec-9' },
+    output_tokens: 8,
+    servedModelProvenance: { responses: [{ model: 'review-model-b', source: 'unknown', provider: 'vendor-b' }] },
+  });
+  assert.equal(unknown.status, 1);
+  assert.match(unknown.stderr, /unattributed or source unknown/);
+});
+
+test('gate: --review-json fails closed on inconclusive or unreviewed Pi coverage', () => {
+  const { p } = planBundleWithArtifacts();
+  const served = { responses: [{ model: 'review-model-a', source: 'x-litellm-model-id' }] };
+  const inconclusive = recordReviewJson(p, {
+    agents: [{
+      callId: 'run-1:0', status: 'done', tokenUsage: { output: 8 }, servedModelProvenance: served,
+      verifier_evidence: { payload: { disposition: 'inconclusive', regions_unreviewed: 0, status: 'done' } },
+    }],
+  });
+  assert.equal(inconclusive.status, 1);
+  assert.match(inconclusive.stderr, /inconclusive/);
+  const unreviewed = recordReviewJson(p, {
+    execution: { executionId: 'exec-9' },
+    tokenUsage: { output: 8 },
+    servedModelProvenance: served,
+    structuredOutput: { disposition: 'accept', regions_unreviewed: 2 },
+  });
+  assert.equal(unreviewed.status, 1);
+  assert.match(unreviewed.stderr, /regions_unreviewed/);
+});
+
+function recordRawReviewJson(statePath, text) {
+  const dir = path.dirname(statePath);
+  const reviewFile = path.join(dir, 'review.json');
+  const notes = path.join(dir, 'digest.md');
+  fs.writeFileSync(reviewFile, text);
+  fs.writeFileSync(notes, 'operator adjudication of the findings\n');
+  ageReviewBeforeArtifacts(statePath, 'plan', reviewFile);
+  return run(['record-gate-review', `--state=${statePath}`, '--gate=plan', '--status=done', `--review-json=${reviewFile}`, `--digest-file=${notes}`]);
+}
+
+test('gate: --review-json fails closed when the structured Pi payload is missing, non-finite, contradictory, or split', () => {
+  const served = { responses: [{ model: 'review-model-a', source: 'x-litellm-model-id' }] };
+  const workflow = (payload) => ({
+    agents: [{ callId: 'run-1:0', status: 'done', tokenUsage: { output: 8 }, servedModelProvenance: served, ...(payload === undefined ? {} : { verifier_evidence: { payload } }) }],
+  });
+  const subagent = (payload, extra = {}) => ({
+    execution: { executionId: 'exec-9' },
+    tokenUsage: { output: 8 },
+    servedModelProvenance: served,
+    ...(payload === undefined ? {} : { structuredOutput: payload }),
+    ...extra,
+  });
+  const { p } = planBundleWithArtifacts();
+  const missingWorkflow = recordReviewJson(p, workflow(undefined));
+  assert.equal(missingWorkflow.status, 1);
+  assert.match(missingWorkflow.stderr, /missing structured review payload/);
+  const missingSubagent = recordReviewJson(p, subagent(undefined));
+  assert.equal(missingSubagent.status, 1);
+  assert.match(missingSubagent.stderr, /missing structured review payload/);
+
+  const accept = { disposition: 'accept', blockers: [], advisories: [], regions_unreviewed: 0 };
+  const badRegions = [
+    ['negative', { ...accept, regions_unreviewed: -1 }],
+    ['non-integer', { ...accept, regions_unreviewed: 1.5 }],
+    ['string', { ...accept, regions_unreviewed: '0' }],
+    ['missing', { disposition: 'accept', blockers: [], advisories: [] }],
+    ['conflicting harness', { ...accept, harness: { regions_unreviewed: 1 } }],
+    ['inverse conflicting harness', { ...accept, regions_unreviewed: 1, harness: { regions_unreviewed: 0 } }],
+  ];
+  for (const [label, payload] of badRegions) {
+    const refused = recordReviewJson(p, subagent(payload));
+    assert.equal(refused.status, 1, label);
+    assert.match(refused.stderr, /regions_unreviewed/, label);
+  }
+  const infinite = recordRawReviewJson(p, `{
+    "execution": {"executionId": "exec-inf"},
+    "tokenUsage": {"output": 8},
+    "servedModelProvenance": {"responses": [{"model": "review-model-a", "source": "x-litellm-model-id"}]},
+    "structuredOutput": {"disposition": "accept", "blockers": [], "advisories": [], "regions_unreviewed": 1e400}
+  }`);
+  assert.equal(infinite.status, 1);
+  assert.match(infinite.stderr, /regions_unreviewed must be a finite non-negative integer/);
+  const acceptWithBlockers = recordReviewJson(p, subagent({ disposition: 'accept', blockers: ['fix it'], advisories: [], regions_unreviewed: 0 }));
+  assert.equal(acceptWithBlockers.status, 1);
+  assert.match(acceptWithBlockers.stderr, /disposition accept with blockers/);
+  const reviseEmpty = recordReviewJson(p, workflow({ disposition: 'revise', blockers: [], advisories: [], regions_unreviewed: 0 }));
+  assert.equal(reviseEmpty.status, 1);
+  assert.match(reviseEmpty.stderr, /disposition revise without blockers/);
+  const reviseMissing = recordReviewJson(p, workflow({ disposition: 'revise', regions_unreviewed: 0 }));
+  assert.equal(reviseMissing.status, 1);
+  assert.match(reviseMissing.stderr, /disposition revise without blockers/);
+  const approveBlocked = recordReviewJson(p, subagent({ final_verdict: 'approve', blocking_findings: ['no'], regions_unreviewed: 0 }));
+  assert.equal(approveBlocked.status, 1);
+  assert.match(approveBlocked.stderr, /final_verdict approve with blocking_findings/);
+  const reworkEmpty = recordReviewJson(p, subagent({ final_verdict: 'rework', blocking_findings: [], regions_unreviewed: 0 }));
+  assert.equal(reworkEmpty.status, 1);
+  assert.match(reworkEmpty.stderr, /final_verdict rework without blocking_findings/);
+
+  const { p: payloadBundle, planIdx } = planBundleWithArtifacts();
+  const viaEvidence = recordReviewJson(payloadBundle, {
+    execution: { executionId: 'exec-payload' },
+    tokenUsage: { output: 9 },
+    servedModelProvenance: served,
+    verifier_evidence: { payload: { disposition: 'accept', blockers: [], advisories: [], regions_unreviewed: 0 } },
+  });
+  assert.equal(viaEvidence.status, 0, viaEvidence.stderr);
+  assert.equal(run(['load-plan', `--state=${payloadBundle}`, `--plan-index=${planIdx}`]).status, 0);
+});
+
+test('gate: not-needed keeps a verbatim reason and refuses an audit-matching summary', () => {
+  const AUDIT = /\b(codex|adversary)\s+review\b/i;
+  const p = tmpBundle(v8());
+  const dir = path.dirname(p);
+  fs.writeFileSync(path.join(dir, 'spec.md'), '# spec\n');
+  const reason = 'whole-branch adversary review unnecessary; a codex review would duplicate it';
+  const accepted = runWithEnv([
+    'record-gate-review', `--state=${p}`, '--gate=spec', '--status=not-needed', `--reason=${reason}`,
+  ], policyEnv(true));
+  assert.equal(accepted.status, 0, accepted.stderr);
+  const [event] = fs.readFileSync(path.join(dir, 'events.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line))
+    .filter((entry) => entry.type === 'spec_adversary_review_not_needed');
+  assert.equal(event.data.reason, reason);
+  assert.equal(AUDIT.test(event.summary), false);
+  assert.match(event.summary, /adversary-review/);
+  assert.match(event.summary, /codex-review/);
+  const explicit = runWithEnv([
+    'record-gate-review', `--state=${p}`, '--gate=spec', '--status=not-needed',
+    '--reason=still low risk', '--summary=adversary review complete',
+  ], policyEnv(true));
+  assert.equal(explicit.status, 1);
+  assert.match(explicit.stderr, /must not claim an adversary\/codex review/);
+});
+
+test('gate: an unsatisfied review names a stable subject, and a prior review names the reason', () => {
+  const p = tmpBundle(v8());
+  const dir = path.dirname(p);
+  fs.writeFileSync(path.join(dir, 'spec.md'), '# spec\nreal\n');
+  const first = run(['set-phase', `--state=${p}`, '--phase=plan']);
+  assert.equal(first.status, 3);
+  const op = JSON.parse(first.stdout);
+  assert.equal(op.subject, `${path.resolve(dir)}::${path.basename(dir)}/gate-spec`);
+  assert.equal(op.reviewReason, undefined);
+  passGate(p, 'spec');
+  fs.appendFileSync(path.join(dir, 'spec.md'), '\nchanged after review\n');
+  const again = run(['set-phase', `--state=${p}`, '--phase=plan']);
+  assert.equal(again.status, 3);
+  const rearmed = JSON.parse(again.stdout);
+  assert.equal(rearmed.subject, op.subject);
+  assert.match(rearmed.reviewReason, /Re-review spec gate: prior spec_adversary_review at /);
+});
+
+test('Guard D uses PI_SESSION_ID when CLAUDE_CODE_SESSION_ID is empty', () => {
+  const p = tmpBundle(v8());
+  const acquired = run(['acquire-owner', `--state=${p}`, '--host=h1', '--now=1000'], {
+    env: { CLAUDE_CODE_SESSION_ID: '', PI_SESSION_ID: 'pi-sess-1' },
+  });
+  assert.equal(acquired.status, 0, acquired.stderr);
+  assert.equal(JSON.parse(acquired.stdout).identity.session, 'pi-sess-1');
+  const flagged = run(['heartbeat-owner', `--state=${p}`, '--host=h1', '--now=1000', '--session=flag-wins'], {
+    env: { CLAUDE_CODE_SESSION_ID: '', PI_SESSION_ID: 'pi-sess-1' },
+  });
+  assert.equal(flagged.status, 0, flagged.stderr);
+  assert.notEqual(JSON.parse(flagged.stdout).outcome, 'held-by-self');
 });
 
 test('gate: fail-closed on a missing required artifact — exit 1, not a silent empty-hash pass', () => {

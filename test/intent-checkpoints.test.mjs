@@ -1945,6 +1945,87 @@ test('F4 regression: the spec gate verbs demand coverage + artifact binding on a
 // The reviewers left reproduction probes at /tmp/agent1-seam-probe.mjs and
 // /tmp/agent2-checkpoint.mjs; the regressions below mirror their exact scenarios.
 
+test('risk-sized spec review stamps identity, supersedes a stale done review, and re-arms when the tuple drifts', () => {
+  const BIN = fileURLToPath(new URL('../bin/masterplan.mjs', import.meta.url));
+  const run = (args, env = process.env) => {
+    try {
+      return { status: 0, stdout: execFileSync(process.execPath, [BIN, ...args], { encoding: 'utf8', env }) };
+    } catch (e) {
+      return { status: e.status ?? 1, stdout: e.stdout ?? '', stderr: e.stderr ?? '' };
+    }
+  };
+  const policyEnv = (configured) => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mp-ckpt-policy-'));
+    TMPDIRS.push(home);
+    const env = { ...process.env, HOME: home };
+    delete env.MP_DISPATCH_MAP;
+    delete env.MP_ROUTING_POLICY;
+    delete env.PI_CODING_AGENT;
+    if (configured) {
+      const dest = path.join(home, '.pi', 'workflows');
+      fs.mkdirSync(dest, { recursive: true });
+      fs.copyFileSync(fileURLToPath(new URL('./fixtures/dispatch-map.json', import.meta.url)), path.join(dest, 'dispatch-map.json'));
+    }
+    return env;
+  };
+  const fx = mkFinishFixture({ goalsMd: versionedGoalsMd(), seedSpecGate: false });
+  const skillRoot = path.join(fx.tmp, 'skill');
+  fs.mkdirSync(skillRoot, { recursive: true });
+  fs.writeFileSync(path.join(skillRoot, 'SKILL.md'), '# fixture design-intent\n');
+  fs.writeFileSync(path.join(skillRoot, 'schema.json'), `${JSON.stringify(SCHEMA, null, 2)}\n`);
+  fs.writeFileSync(path.join(skillRoot, 'manifest.json'), `${JSON.stringify({
+    manifest_version: 1, skill: 'fixture-intent', host_contract_version: 1, schema_format_version: 1,
+    identity: { algorithm: 'sha256', closed_file_set: ['SKILL.md', 'manifest.json', 'schema.json'] },
+  }, null, 2)}\n`);
+  registerSchemaSnapshotModule({ captureSchemaSnapshot, computeSkillIdentity });
+  captureSchema({ statePath: fx.statePath, skillRoot });
+  mkRecordedReconciliation(fx.statePath);
+  fs.writeFileSync(path.join(fx.bundleDir, 'goals.md'), versionedGoalsMd());
+  const pinnedFrozenHash = goalsHash(versionedGoalsMd(), { formatPin: 'schema_backed' });
+  const evText = fs.readFileSync(path.join(fx.bundleDir, 'events.jsonl'), 'utf8');
+  fs.writeFileSync(path.join(fx.bundleDir, 'events.jsonl'), `${evText.split('\n').filter(Boolean).map((line) => {
+    const rec = JSON.parse(line);
+    if (rec.type === 'goals_frozen') rec.data.goals_hash = pinnedFrozenHash;
+    return JSON.stringify(rec);
+  }).join('\n')}\n`);
+  const identity = buildIntentIdentity({ statePath: fx.statePath, skillRoot });
+  assert.equal(identity.family, 'schema_backed');
+  const hashInfo = JSON.parse(run(['gate-hash', `--state=${fx.statePath}`, '--gate=spec', `--skill-root=${skillRoot}`]).stdout);
+  appendEvent(fx.statePath, {
+    type: 'spec_adversary_review', ts: '2026-09-06T00:00:00Z',
+    summary: 'spec adversary review complete',
+    data: {
+      hash: hashInfo.hash,
+      intent_identity: { ...identity.identity, goals_hash: 'sha256:' + 'ab'.repeat(32) },
+      sections: {},
+      receipt: { dispatch_id: 'stale', provider: 'test', model: 'test', output_tokens: 1, ts: '2026-09-06T00:00:00Z' },
+    },
+  });
+  const bare = run(['record-gate-review', `--state=${fx.statePath}`, '--gate=spec', '--status=not-needed',
+    '--reason=wording only', `--skill-root=${skillRoot}`], policyEnv(false));
+  assert.notEqual(bare.status, 0);
+  assert.match(bare.stderr, /configured host dispatch map/);
+  const recorded = run(['record-gate-review', `--state=${fx.statePath}`, '--gate=spec', '--status=not-needed',
+    '--reason=wording only; no behavior change', `--skill-root=${skillRoot}`], policyEnv(true));
+  assert.equal(recorded.status, 0, `${recorded.stderr}${recorded.stdout}`);
+  const [ev] = readEventsOf(fx.bundleDir).filter((e) => e.type === 'spec_adversary_review_not_needed');
+  assert.deepEqual(ev.data.identity, identity.identity);
+  assert.equal(ev.data.policy_source.endsWith('dispatch-map.json'), true);
+  assert.equal(/\b(codex|adversary)\s+review\b/.test(ev.summary), false);
+  const advanced = run(['set-phase', `--state=${fx.statePath}`, '--phase=plan', `--skill-root=${skillRoot}`], policyEnv(true));
+  assert.equal(advanced.status, 0, `a newer not-needed record supersedes a stale done review: ${advanced.stderr}${advanced.stdout}`);
+  const rewritten = fs.readFileSync(path.join(fx.bundleDir, 'events.jsonl'), 'utf8').split('\n').filter(Boolean).map((line) => {
+    const rec = JSON.parse(line);
+    if (rec.type === 'spec_adversary_review_not_needed') rec.data.identity = { ...rec.data.identity, goals_hash: 'sha256:' + 'cd'.repeat(32) };
+    return JSON.stringify(rec);
+  });
+  fs.writeFileSync(path.join(fx.bundleDir, 'events.jsonl'), `${rewritten.join('\n')}\n`);
+  const drifted = run(['set-phase', `--state=${fx.statePath}`, '--phase=plan', `--skill-root=${skillRoot}`], policyEnv(true));
+  assert.equal(drifted.status, 3);
+  assert.match(drifted.stdout, /run_gate_review/);
+  assert.match(drifted.stdout, /intent identity/);
+});
+
 // F2 [rework] — checkpoints RE-RESOLVE the integration target at consumption (§6.3's
 // Freshness rule): a moved-with-unchanged-bytes target refreshes the observation and
 // invalidates NOTHING; changed bytes is drift and the checkpoint REFUSES; a retarget

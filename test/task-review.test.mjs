@@ -294,7 +294,7 @@ it('review contract: a stored rework with no findings still reads as rework', ()
     summary: 'stored rework', harness: healthy }).verdict, 'rework');
 });
 
-it('review flow rescope: only the two contradictory canonical submissions change the projection', () => {
+it('review flow rescope: pure canonical, pure fleet, and mixed receipts each follow the submission rule', () => {
   const finding = { summary: 'explain the defect' };
   const fields = {
     final_verdict: [undefined, 'approve', 'rework', 'reject', 'error', 'bogus'],
@@ -307,15 +307,53 @@ it('review flow rescope: only the two contradictory canonical submissions change
   const receipts = Object.entries(fields).reduce((grid, [key, values]) =>
     grid.flatMap((r) => values.map((value) => value === undefined ? r : { ...r, [key]: value })), [{ harness: healthy }]);
   assert.equal(receipts.length, 8640);
+  const fleetKeys = ['disposition', 'blockers', 'advisories', 'regions_unreviewed'];
+  const canonicalKeys = ['final_verdict', 'findings', 'blocking_findings'];
+  const mapped = { accept: 'approve', revise: 'rework', reject: 'reject', inconclusive: 'error' };
   let approved = false;
   let reworkWithFinding = false;
+  let sawFleet = false;
+  let sawMixed = false;
   for (const r of receipts) {
     const example = JSON.stringify(r);
+    const frozen = JSON.stringify(r);
     const before = projectReviewRecord(r);
     const submitted = canonicalizeSubmittedReview(Object.freeze(r));
     const after = projectReviewRecord(submitted);
+    assert.equal(JSON.stringify(r), frozen, example);
+    const hasFleet = fleetKeys.some((key) => Object.hasOwn(r, key));
+    const hasCanonical = canonicalKeys.some((key) => Object.hasOwn(r, key));
     const count = Array.isArray(r.blocking_findings) ? r.blocking_findings.length : null;
-    if ((r.final_verdict === 'approve' && count > 0) || (r.final_verdict === 'rework' && count === 0)) {
+    if (hasFleet && hasCanonical) {
+      sawMixed = true;
+      assert.equal(after.verdict, 'error', example);
+      assert.match(after.summary, /mixed fleet and canonical receipt shapes refused/, example);
+      assert.equal(taskReviewBlocksWave(after), true, example);
+      assert.notEqual(submitted, r, example);
+    } else if (hasFleet) {
+      sawFleet = true;
+      const dispositionOk = Object.hasOwn(mapped, r.disposition);
+      const arrays = Array.isArray(r.blockers) && Array.isArray(r.advisories);
+      const regionsOk = Number.isInteger(r.harness?.regions_unreviewed) && r.harness.regions_unreviewed >= 0;
+      const textOk = (list) => list.every((entry) => {
+        if (typeof entry === 'string') return entry.trim() !== '';
+        if (entry == null || typeof entry !== 'object' || Array.isArray(entry)) return false;
+        return ['summary', 'finding', 'failure', 'requirement'].some((key) => typeof entry[key] === 'string' && entry[key].trim());
+      });
+      const entriesOk = arrays && textOk(r.blockers) && textOk(r.advisories);
+      const contradiction = arrays && ((r.disposition === 'accept' && r.blockers.length > 0)
+        || (r.disposition === 'revise' && r.blockers.length === 0));
+      assert.notEqual(submitted, r, example);
+      if (!dispositionOk || !arrays || !regionsOk || !entriesOk || contradiction) {
+        assert.equal(after.verdict, 'error', example);
+        assert.equal(taskReviewBlocksWave(after), true, example);
+      } else {
+        assert.equal(after.verdict, mapped[r.disposition], example);
+        assert.equal(after.harness.regions_unreviewed, 0, example);
+        if (r.blockers.length > 0) assert.equal(after.blocking_findings[0].summary, finding.summary, example);
+        if (r.advisories.length > 0) assert.equal(after.findings[0].summary, finding.summary, example);
+      }
+    } else if ((r.final_verdict === 'approve' && count > 0) || (r.final_verdict === 'rework' && count === 0)) {
       assert.equal(after.verdict, 'error', example);
       assert.equal(taskReviewBlocksWave(after), true, example);
     } else {
@@ -325,6 +363,112 @@ it('review flow rescope: only the two contradictory canonical submissions change
     approved ||= !taskReviewBlocksWave(after);
     reworkWithFinding ||= after.verdict === 'rework' && after.blocking_findings[0]?.summary === finding.summary;
   }
+  assert.ok(sawFleet, 'the grid must include a pure fleet receipt');
+  assert.ok(sawMixed, 'the grid must include a mixed-shape receipt');
   assert.ok(approved, 'the grid must allow a healthy approval');
   assert.ok(reworkWithFinding, 'the grid must preserve a rework finding');
+});
+
+it('fleet receipt submission maps pure shapes and refuses mixed or textless ones without mutating the input', () => {
+  const frozen = Object.freeze({
+    disposition: 'revise',
+    blockers: Object.freeze([Object.freeze({
+      finding: 'race',
+      failure: 'two writers',
+      path_line: 'lib/a.mjs:12',
+      evidence: 'lib/a.mjs:12',
+      proof: 'interleaving',
+      reviewer: 'breaker',
+    })]),
+    advisories: Object.freeze([
+      'keep the log',
+      Object.freeze({ finding: 'note', path_line: 'src/a.mjs:7', severity: 'minor' }),
+      Object.freeze({ finding: 'range', path_line: 'src/b.mjs:5-9' }),
+      Object.freeze({ finding: 'column', path_line: 'src/d.mjs:8:3' }),
+      Object.freeze({ finding: 'unparsed', path_line: 'src/c.mjs:NaN' }),
+    ]),
+    regions_unreviewed: 0,
+    reviewer_identity: Object.freeze({ dispatch_id: 'd', model: 'm', output_tokens: 3 }),
+    episode_subject: 'sub',
+    diff_sha: 'abc',
+    interrupted: true,
+    timedOut: true,
+  });
+  const before = JSON.stringify(frozen);
+  const out = canonicalizeSubmittedReview(frozen);
+  assert.equal(JSON.stringify(frozen), before);
+  assert.equal(out.final_verdict, 'rework');
+  assert.deepEqual(out.blocking_findings, [{
+    summary: 'race — two writers — lib/a.mjs:12',
+    reviewer: 'breaker',
+    proof: 'interleaving — lib/a.mjs:12',
+  }]);
+  assert.deepEqual(out.findings.map((f) => [f.file, f.line, f.summary, f.severity]), [
+    [null, null, 'keep the log', 'info'],
+    ['src/a.mjs', 7, 'note', 'minor'],
+    ['src/b.mjs', 5, 'range', 'info'],
+    ['src/d.mjs', 8, 'column', 'info'],
+    ['src/c.mjs:NaN', null, 'unparsed', 'info'],
+  ]);
+  assert.ok(out.findings.every((f) => f.line === null || Number.isInteger(f.line)));
+  assert.equal(out.harness.degraded, true);
+  assert.equal(out.harness.timed_out, true);
+  assert.equal(out.harness.regions_unreviewed, 0);
+  assert.equal(out.reviewer_identity.dispatch_id, 'd');
+  assert.equal(out.episode_subject, 'sub');
+  assert.equal(out.diff_sha, 'abc');
+  assert.equal(Object.hasOwn(out, 'disposition'), false);
+
+  const fromHarness = canonicalizeSubmittedReview({
+    disposition: 'accept', blockers: [], advisories: [], harness: { ...healthy },
+  });
+  assert.equal(fromHarness.final_verdict, 'approve');
+  assert.equal(projectReviewRecord(fromHarness).verdict, 'approve');
+  assert.equal(taskReviewBlocksWave(projectReviewRecord(fromHarness)), false);
+
+  const rejectEmpty = canonicalizeSubmittedReview({
+    disposition: 'reject', blockers: [], advisories: [], regions_unreviewed: 0,
+  });
+  assert.equal(rejectEmpty.final_verdict, 'reject');
+  assert.deepEqual(rejectEmpty.blocking_findings, []);
+
+  for (const [label, receipt, reason] of [
+    ['accept with a blocker', { disposition: 'accept', blockers: ['broken'], advisories: [], regions_unreviewed: 0 }, /approve with blocking findings/],
+    ['revise without a blocker', { disposition: 'revise', blockers: [], advisories: [], regions_unreviewed: 0 }, /rework without blocking findings/],
+    ['missing regions', { disposition: 'accept', blockers: [], advisories: [] }, /non-negative integer regions_unreviewed/],
+    ['string regions', { disposition: 'accept', blockers: [], advisories: [], regions_unreviewed: '0' }, /non-negative integer regions_unreviewed/],
+    ['negative regions', { disposition: 'accept', blockers: [], advisories: [], regions_unreviewed: -1 }, /non-negative integer regions_unreviewed/],
+    ['textless blocker', { disposition: 'reject', blockers: [{}], advisories: [], regions_unreviewed: 0 }, /fleet finding must contain text/],
+    ['blank advisory', { disposition: 'accept', blockers: [], advisories: ['  '], regions_unreviewed: 0 }, /fleet finding must contain text/],
+    ['non-array blockers', { disposition: 'accept', blockers: 'nope', advisories: [], regions_unreviewed: 0 }, /must be arrays/],
+    ['bad disposition', { disposition: 'bogus', blockers: [], advisories: [], regions_unreviewed: 0 }, /disposition must be/],
+    ['bad harness', { disposition: 'accept', blockers: [], advisories: [], regions_unreviewed: 0, harness: [] }, /harness must be an object/],
+    ['conflicting regions', { disposition: 'accept', blockers: [], advisories: [], regions_unreviewed: 0, harness: { regions_unreviewed: 1 } }, /conflicting regions_unreviewed between top-level and harness/],
+    ['inverse conflicting regions', { disposition: 'accept', blockers: [], advisories: [], regions_unreviewed: 1, harness: { regions_unreviewed: 0 } }, /conflicting regions_unreviewed between top-level and harness/],
+    ['mixed shapes', { disposition: 'accept', blockers: [], advisories: [], final_verdict: 'approve', regions_unreviewed: 0 }, /mixed fleet and canonical/],
+  ]) {
+    const refused = projectReviewRecord(canonicalizeSubmittedReview(receipt));
+    assert.equal(refused.verdict, 'error', label);
+    assert.match(refused.summary, reason, label);
+  }
+});
+
+it('reviewCompletedTasks accepts a pure fleet receipt and records the canonical verdict', async () => {
+  const dir = mkdtempTracked(path.join(os.tmpdir(), 'mp-task-review-fleet-'));
+  const statePath = path.join(dir, 'state.yml');
+  fs.writeFileSync(statePath, 'schema_version: 9.0.0\n');
+  const items = await reviewCompletedTasks({
+    statePath, runId: 'run-1', wave: 2, baseSha: 'base', now: 1000,
+    items: [{ task_id: 7, digest: { task_id: 7, status: 'done' }, review_input: reviewInput() }],
+    callReview: async () => ({
+      disposition: 'accept', blockers: [], advisories: [{ finding: 'style', path_line: 'src/a.mjs:4' }],
+      regions_unreviewed: 0, summary: 'fleet accept',
+    }),
+  });
+  assert.equal(items[0].review.verdict, 'approve');
+  assert.deepEqual(items[0].review.findings, [{ file: 'src/a.mjs', line: 4, summary: 'style', severity: 'info' }]);
+  assert.equal(items[0].review.harness.regions_unreviewed, 0);
+  const event = JSON.parse(fs.readFileSync(path.join(dir, 'events.jsonl'), 'utf8').trim());
+  assert.equal(event.type, 'task_adversary_review');
+  assert.equal(event.data.review.verdict, 'approve');
 });

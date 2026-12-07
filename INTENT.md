@@ -77,7 +77,16 @@ specifying is cheaper than the rework that skipping it produces.
 Independent review catches what an author cannot see. Fresh-context
 reviewers, drawn from a different vendor than the author where possible,
 are worth their cost at every gate. An author reviewing its own work is
-not review.
+not review. When masterplan runs under an active host or fleet review
+policy — established by a configured host dispatch map — every review
+requirement in this document, including the review step in the top
+invariant, the pre-execute gates, the waves, and finish, is sized by
+that policy. A gate or wave whose risk does not call for independent
+review may proceed with an explicit, audited risk-sizing record bound
+to the current artifact hash or commit tip; an edit re-arms it.
+Standalone users without a host review policy keep masterplan's
+built-in per-gate reviews. Owner approval of the spec and of the plan
+stays required under both modes.
 
 ## Direction
 
@@ -102,12 +111,19 @@ duplicates effort.
 
 Correctness outranks speed and cost. When a gate, a review, or a
 verification step costs tokens or time, the cost is paid; a fast wrong
-result is the expensive one.
+result is the expensive one. Under an active host or fleet review
+policy the cost of a review is paid when that policy's risk sizing
+calls for the review. A recorded risk-sizing decision is the audited
+reason a particular gate or wave does not run one — not a way to skip
+a review the policy still requires.
 
 masterplan fails closed. A reviewer that cannot be reached, a model that
 is unavailable, or evidence that is missing stops the run visibly. It
 never degrades quietly, substitutes a weaker step, or fabricates the
-missing piece.
+missing piece. A recorded fleet risk-sizing decision — explicit, audited,
+and bound to the artifact hash or commit tip — is not that degradation
+and is not an outage skip. Silently dropping a review, or treating a
+missing reviewer as if the review were unnecessary, still fails closed.
 
 The owner is asked at genuine forks and not about details. Where the
 spec is silent, the model chooses the option that serves the intent and

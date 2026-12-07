@@ -177,7 +177,7 @@
 //   heartbeat-owner --state=PATH [--session=ID] [--host=H] [--now=MS]
 //   release-owner  --state=PATH [--session=ID] [--host=H] [--now=MS] [--ttl-ms=N] [--force]
 //                                               -> Guard D NFS-safe owner sentinel (lib/owner-fs.mjs).
-//                                                  Identity is the LLM SESSION (CLAUDE_CODE_SESSION_ID),
+//                                                  Identity is the LLM SESSION (CLAUDE_CODE_SESSION_ID or PI_SESSION_ID),
 //                                                  NOT the ephemeral mp process; lock dir = dirname(state).
 //                                                  acquire → {outcome: acquire|held-by-self|steal|force|
 //                                                  blocked}; heartbeat → held-by-self|lost-to-other;
@@ -201,6 +201,7 @@ import { readEnv, childEnv, resolveRunConfig, resolveProbingMinimum, PLANNING_MO
 import { createHash } from 'node:crypto';
 import { hasWaveRecording, recordingKey } from '../lib/wave-recording.mjs';
 import { acquireSeedLock, releaseSeedLock } from '../lib/seed-lock.mjs';
+import { canonicalRepoIdentity } from '../lib/recovery-controller.mjs';
 
 // Heavy lib modules load on the verb that needs them. version / detect-host stay
 // on the static core; other lightweight verbs load only their own modules.
@@ -223,7 +224,7 @@ let issueBodyForTask, parseIssueBody, validateClaimSettle, selectClaimableUnits,
 let migrate, detectSchemaVersion, MigrationError;
 let decideNextAction;
 let prepareWave, declaredScope, verifyScope;
-let selectReentry, reentryEventTypes, validateGateReceipt;
+let selectReentry, reentryEventTypes, validateGateReceipt, REVIEW_SUMMARY_AUDIT_RE, sanitizeNotNeededSummary;
 let resolveReconciliationTarget, buildReconciliationRows, recordReconciliation, reconciliationPath, RECONCILIATION_FILENAME;
 let projectObligations, resolveResumeBrief, renderResumeBrief;
 let contextStatus;
@@ -234,7 +235,8 @@ let captureSchema, amendSkillIdentity, registerSchemaSnapshotModule, replaySchem
 let mergePlanFragments, validatePlanIndex, analyzePlanSerialization, renderPlanMd, renderPlanHtml;
 let amendPlan;
 let readScopeEvents, scopeContext, taskFilesEvidence, widenActiveScope, reauthorizeScope;
-let buildIntentIdentity, verifyCheckpointEvidence;
+let buildIntentIdentity, verifyCheckpointEvidence, compareIntentIdentity;
+let assertConfiguredDispatchMap;
 let computeEnqueueKey, decideEnqueue;
 let verifyArtifact, parseQctlDigest;
 let mapQctlStatus;
@@ -287,7 +289,7 @@ async function loadWave() {
 }
 async function loadReentryGuard() {
   if (selectReentry) return;
-  ({ selectReentry, reentryEventTypes, validateGateReceipt } = await importLazy('../lib/reentry-guard.mjs'));
+  ({ selectReentry, reentryEventTypes, validateGateReceipt, REVIEW_SUMMARY_AUDIT_RE, sanitizeNotNeededSummary } = await importLazy('../lib/reentry-guard.mjs'));
 }
 async function loadReconcileIntent() {
   if (resolveReconciliationTarget) return;
@@ -324,7 +326,11 @@ async function loadScopeAuthorization() {
 }
 async function loadCheckpointEvidence() {
   if (buildIntentIdentity) return;
-  ({ buildIntentIdentity, verifyCheckpointEvidence } = await importLazy('../lib/checkpoint-evidence.mjs'));
+  ({ buildIntentIdentity, verifyCheckpointEvidence, compareIntentIdentity } = await importLazy('../lib/checkpoint-evidence.mjs'));
+}
+async function loadRoutingPolicy() {
+  if (assertConfiguredDispatchMap) return;
+  ({ assertConfiguredDispatchMap } = await importLazy('../lib/dispatch/routing-policy.mjs'));
 }
 async function loadQctlEnqueue() {
   if (computeEnqueueKey) return;
@@ -384,7 +390,7 @@ async function loadAllLazy() {
     loadReviewEpisode(), loadGoals(), loadWorktree(), loadWorktreeFs(), loadRefs(), loadGithubCoord(),
     loadMigrate(), loadResume(), loadWave(), loadReentryGuard(), loadReconcileIntent(), loadResumeBrief(),
     loadContextStatus(), loadInterview(), loadPlanMerge(), loadAmend(), loadScopeAuthorization(),
-    loadCheckpointEvidence(), loadQctlEnqueue(), loadQctlArtifact(), loadQctlStatus(), loadQctlRequeue(),
+    loadCheckpointEvidence(), loadRoutingPolicy(), loadQctlEnqueue(), loadQctlArtifact(), loadQctlStatus(), loadQctlRequeue(),
     loadWaveCommit(), loadPromote(), loadDispatchWave(), loadContinue(), loadFinishStep(), loadFinish(), loadFinishLoci(), loadSweep(), loadRuns(),
   ]);
 }
@@ -609,9 +615,31 @@ function enforceGateReview(gate, statePath, flags, state, opts = {}) {
           if (line === '') continue;
           let rec;
           try { rec = JSON.parse(line); } catch { continue; }
-          if (rec?.type !== 'spec_adversary_review' && rec?.type !== 'spec_adversary_review_skipped') continue;
+          if (rec?.type !== 'spec_adversary_review' && rec?.type !== 'spec_adversary_review_skipped' && rec?.type !== 'spec_adversary_review_not_needed') continue;
           if (rec.data?.hash !== hash) continue;
           newest = rec;
+        }
+        if (newest && newest.type === 'spec_adversary_review_not_needed') {
+          // Risk-sizing carries no reviewer or section coverage. Re-check only the
+          // identity tuple so a goals/reconciliation/skill edit re-arms the gate.
+          const bound = newest.data?.intent_identity ?? newest.data?.identity;
+          const receiptIdentity = bound && typeof bound === 'object' && !Array.isArray(bound) ? bound : null;
+          const recheck = compareIntentIdentity(receiptIdentity, specIdentity);
+          if (!recheck.ok) {
+            const staleReason = `the recorded review no longer verifies against the current intent identity — [${recheck.status}] ${recheck.reason}`;
+            const reviewReason = priorGateReviewReason(text, gate, hash, staleReason);
+            fs.writeSync(1, JSON.stringify({
+              op: 'run_gate_review',
+              gate,
+              subject: gateReviewSubject(statePath, gate),
+              hash,
+              artifacts: descriptors.map((d) => d.relName),
+              ...(reviewReason ? { reviewReason } : {}),
+              reason: staleReason,
+              message: `spec gate: the recorded review is stale at the checkpoint: [${recheck.status}] ${recheck.reason} — re-run the adversary review over the CURRENT run state and record it again.`,
+            }) + '\n');
+            process.exit(3);
+          }
         }
         if (newest && newest.type === 'spec_adversary_review') {
           // The receipt handed to the checkpoint verifier is the recorded event's OWN
@@ -637,12 +665,16 @@ function enforceGateReview(gate, statePath, flags, state, opts = {}) {
             current: specIdentity,
           });
           if (!recheck.ok) {
+            const staleReason = `the recorded review no longer verifies against the current intent identity — [${recheck.status}] ${recheck.reason}`;
+            const reviewReason = priorGateReviewReason(text, gate, hash, staleReason);
             fs.writeSync(1, JSON.stringify({
               op: 'run_gate_review',
               gate,
+              subject: gateReviewSubject(statePath, gate),
               hash,
               artifacts: descriptors.map((d) => d.relName),
-              reason: `the recorded review no longer verifies against the current intent identity — [${recheck.status}] ${recheck.reason}`,
+              ...(reviewReason ? { reviewReason } : {}),
+              reason: staleReason,
               message: `spec gate: the recorded review is stale at the checkpoint: [${recheck.status}] ${recheck.reason} — re-run the adversary review over the CURRENT run state and record it again.`,
             }) + '\n');
             process.exit(3);
@@ -652,11 +684,14 @@ function enforceGateReview(gate, statePath, flags, state, opts = {}) {
     }
     return;
   }
+  const reviewReason = priorGateReviewReason(text, gate, hash, null);
   const opObj = {
     op: 'run_gate_review',
     gate,
+    subject: gateReviewSubject(statePath, gate),
     hash,
     artifacts: descriptors.map((d) => d.relName),
+    ...(reviewReason ? { reviewReason } : {}),
     message:
       `${gate} gate: no cross-vendor adversarial review is recorded for the CURRENT ${gate} artifacts. ` +
       `Run the harness-native adversary review (adversary class: breaker role on its governed lane, ` +
@@ -928,7 +963,7 @@ const KNOWN_FLAGS = new Set(
     'predecessor-transcript producer-status prs prune prune-non-pending pushed publication-approved publication-head reason receipt reconcile ' +
     'recorded-base removal-confirmed removal-force remove-root render-images repo repo-git-dir repo-root ' +
     'repos-allowlist result result-file retro-only review review-base review-count review-digest-file ' +
-    'review-done review-fallback-reason review-json review-reason review-reviewer review-skipped review-verdict reviews-file recovery-head recovery-repo roots routing run-id run-slug ' +
+    'review-done review-fallback-reason review-json review-not-needed review-reason review-reviewer review-skipped review-verdict reviews-file recovery-head recovery-repo roots routing run-id run-slug ' +
     'schema-version scope session sha slug spec-path state status subsystems ' +
     'subsystems-file summary takeover target task task-id to topic ts ttl-ms type verify-failed ' +
     'verify-output verify-passed wave worktree worktree-list worktree-registered ' +
@@ -1325,17 +1360,14 @@ function need(flags, key) {
 
 // Guard D owner identity, resolved once for every verb that touches the sentinel
 // (acquire/heartbeat/release-owner + record-result). Identity is the LLM SESSION
-// (CLAUDE_CODE_SESSION_ID), not the ephemeral mp process; slug is best-effort lock metadata.
+// (CLAUDE_CODE_SESSION_ID or PI_SESSION_ID), not the ephemeral mp process; slug is best-effort lock metadata.
 function resolveOwnerSelf(flags, statePath) {
   const bundleDir = path.dirname(statePath);
   const host =
     typeof flags.host === 'string' && flags.host.trim() ? flags.host.trim() : os.hostname();
-  const session =
-    typeof flags.session === 'string' && flags.session.trim()
-      ? flags.session.trim()
-      : String(readEnv('CLAUDE_CODE_SESSION_ID') ?? '').trim();
+  const session = resolveSessionId(flags);
   if (!session) {
-    die('owner: no session id — pass --session or set CLAUDE_CODE_SESSION_ID', 1);
+    die('owner: no session id — pass --session or set CLAUDE_CODE_SESSION_ID or PI_SESSION_ID', 1);
   }
   let slug = typeof flags.slug === 'string' ? flags.slug : undefined;
   if (slug == null) {
@@ -1631,11 +1663,247 @@ export function formatBanner(version, args, cwd) {
 export function shouldSuppressWorkflow(flags = {}, env = process.env) {
   // `codexSuppressed` is the historical internal name for the no-Workflow path:
   // the host runs wave tasks foreground-sequential and records the standard result.
-  // Pi exposes subagents/tools but not Claude Code's Workflow launch/promote handle,
-  // so returning `dispatch_fabric` there strands a phase-1 `{wave,phase:'launching'}`
-  // marker at the user-facing `/masterplan next` boundary. Treat Pi as no-Workflow by
+  // Pi exposes subagents and tools, but not Claude Code's Workflow handle,
+  // so a dispatch_fabric launch there strands a phase-1 wave marker
+  // (phase 'launching') at the /masterplan next boundary. Treat Pi as no-Workflow by
   // default; callers can still pass the explicit flag on any host.
   return !!flags['codex-suppressed'] || !!flags['no-workflow'] || env.PI_CODING_AGENT === 'true';
+}
+
+// Guard D session identity. Flag, then Claude Code, then Pi. context-status does
+// not use this: it only reads Claude Code transcripts.
+export function resolveSessionId(flags = {}) {
+  const flagged = typeof flags.session === 'string' ? flags.session.trim() : '';
+  if (flagged) return flagged;
+  const claude = String(readEnv('CLAUDE_CODE_SESSION_ID') ?? '').trim();
+  if (claude) return claude;
+  return String(readEnv('PI_SESSION_ID') ?? '').trim();
+}
+
+// Same subject spelling as episodeSubject: realpath of the repo that owns the
+// bundle, then the bundle path inside it. Unit fixtures that are not a git
+// repo keep a stable path-derived subject instead of throwing.
+function gateReviewSubject(statePath, gate) {
+  const bundleDir = path.resolve(path.dirname(statePath));
+  let main = bundleDir;
+  let rel = path.basename(bundleDir);
+  try {
+    const identity = canonicalRepoIdentity(bundleDir);
+    main = fs.realpathSync(path.dirname(identity.commonDir));
+    const realBundle = fs.realpathSync(bundleDir);
+    const relative = path.relative(main, realBundle);
+    if (relative && !relative.startsWith('..') && !path.isAbsolute(relative)) rel = relative;
+  } catch {
+    // non-repo fixture
+  }
+  return `${main}::${rel}/gate-${gate}`;
+}
+
+function priorGateReviewReason(eventsText, gate, currentHash, staleReason) {
+  let prior = null;
+  const type = `${gate}_adversary_review`;
+  for (const raw of String(eventsText ?? '').split('\n')) {
+    const line = raw.trim();
+    if (!line) continue;
+    let rec;
+    try { rec = JSON.parse(line); } catch { continue; }
+    if (rec?.type === type) prior = rec;
+  }
+  if (!prior) return null;
+  const hash = typeof prior.data?.hash === 'string' ? prior.data.hash : 'unknown';
+  const why = staleReason
+    || (hash !== currentHash ? `prior hash does not cover the current ${gate} artifacts` : 'prior review no longer satisfies the gate');
+  return `Re-review ${gate} gate: prior ${type} at ${hash} (${why})`;
+}
+
+function nonEmptyString(value) {
+  return typeof value === 'string' && value.trim() ? value.trim() : '';
+}
+
+function finitePositive(value) {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0;
+}
+
+function lastServedResponse(provenance) {
+  const responses = provenance && typeof provenance === 'object' && !Array.isArray(provenance)
+    ? provenance.responses : null;
+  if (!Array.isArray(responses)) return null;
+  for (let i = responses.length - 1; i >= 0; i--) {
+    const resp = responses[i];
+    if (!resp || typeof resp !== 'object' || Array.isArray(resp)) continue;
+    const filled = ['model', 'source', 'provider', 'deploymentMap'].some((key) => {
+      const value = resp[key];
+      return typeof value === 'string' ? value.trim() !== '' : value != null;
+    });
+    if (filled) return resp;
+  }
+  return null;
+}
+
+// Observed serving identity only. Requested agent.model and decision.resolved.selected_head
+// are never a fallback. source 'unknown' is unattributed and fails closed.
+function observedServingIdentity(provenance) {
+  const resp = lastServedResponse(provenance);
+  if (!resp || typeof resp.model !== 'string' || !resp.model.trim() || resp.source === 'unknown') return null;
+  const model = resp.model.trim();
+  if (typeof resp.provider === 'string' && resp.provider.trim()) return { provider: resp.provider.trim(), model };
+  if (typeof resp.deploymentMap === 'string' && resp.deploymentMap.trim()) {
+    try {
+      const parsed = JSON.parse(resp.deploymentMap);
+      const provider = Array.isArray(parsed) && Array.isArray(parsed[0]) ? parsed[0][1] : null;
+      if (typeof provider === 'string' && provider.trim()) return { provider: provider.trim(), model };
+    } catch { /* not a deployment map */ }
+  }
+  if (resp.source === 'litellm' || (typeof resp.source === 'string' && resp.source.startsWith('x-litellm-'))) {
+    return { provider: 'litellm', model };
+  }
+  return null;
+}
+
+function hasOwn(obj, key) {
+  return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+function coverageProblem(payload, { requireDone = false } = {}) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return 'missing structured review payload';
+  const disposition = hasOwn(payload, 'disposition');
+  const verdict = hasOwn(payload, 'final_verdict');
+  if (disposition && verdict) return 'mixed disposition and final_verdict fields';
+  if (disposition) {
+    if (payload.disposition === 'inconclusive') return 'disposition inconclusive';
+    if (!['accept', 'revise', 'reject'].includes(payload.disposition)) {
+      return `invalid disposition ${JSON.stringify(payload.disposition)}`;
+    }
+    if (payload.disposition === 'accept' && Array.isArray(payload.blockers) && payload.blockers.length > 0) {
+      return 'disposition accept with blockers';
+    }
+    if (payload.disposition === 'revise' && (!Array.isArray(payload.blockers) || payload.blockers.length === 0)) {
+      return 'disposition revise without blockers';
+    }
+  } else if (verdict) {
+    if (payload.final_verdict === 'inconclusive') return 'final_verdict inconclusive';
+    if (!['approve', 'rework', 'reject'].includes(payload.final_verdict)) {
+      return `invalid final_verdict ${JSON.stringify(payload.final_verdict)}`;
+    }
+    if (payload.final_verdict === 'approve' && Array.isArray(payload.blocking_findings) && payload.blocking_findings.length > 0) {
+      return 'final_verdict approve with blocking_findings';
+    }
+    if (payload.final_verdict === 'rework' && (!Array.isArray(payload.blocking_findings) || payload.blocking_findings.length === 0)) {
+      return 'final_verdict rework without blocking_findings';
+    }
+  } else {
+    return 'missing review disposition';
+  }
+  if (hasOwn(payload, 'harness') && (!payload.harness || typeof payload.harness !== 'object' || Array.isArray(payload.harness))) {
+    return 'harness must be an object';
+  }
+  const hasHarness = hasOwn(payload, 'harness');
+  const hasTopRegions = hasOwn(payload, 'regions_unreviewed');
+  const hasHarnessRegions = hasHarness && hasOwn(payload.harness, 'regions_unreviewed');
+  if (hasTopRegions && hasHarnessRegions && payload.regions_unreviewed !== payload.harness.regions_unreviewed) {
+    return 'conflicting regions_unreviewed between top-level and harness';
+  }
+  const regions = hasTopRegions ? payload.regions_unreviewed : (hasHarnessRegions ? payload.harness.regions_unreviewed : undefined);
+  if (!(typeof regions === 'number' && Number.isInteger(regions) && regions >= 0)) {
+    return 'regions_unreviewed must be a finite non-negative integer';
+  }
+  if (regions > 0) return 'regions_unreviewed > 0';
+  if (requireDone) {
+    const status = hasOwn(payload, 'status') ? payload.status : undefined;
+    if (status !== undefined && status !== 'done') return 'status is not done';
+  }
+  return null;
+}
+
+function legacyReviewer(review) {
+  const reviewers = Array.isArray(review?.reviewers) ? review.reviewers : [];
+  const found = reviewers.find((x) => x && x.dispatch_id && x.provider && x.model);
+  return found ? { reviewer: found, reviewers: reviewers.length } : null;
+}
+
+function workflowReviewer(review) {
+  if (!Array.isArray(review?.agents)) return null;
+  const agents = review.agents.filter((agent) => agent && typeof agent === 'object' && !Array.isArray(agent));
+  if (agents.length === 0) return { error: 'pi workflow review has no completed agent' };
+  const verifiers = agents.filter((agent) => agent.verifier_evidence || agent.structuredOutput
+    || /breaker|judge|adversar|verif/.test(String(agent.agentType ?? agent.role ?? '')));
+  const pool = verifiers.length ? verifiers : agents;
+  const agent = [...pool].reverse().find((item) => item.servedModelProvenance) ?? null;
+  if (!agent) {
+    return { error: 'pi workflow review has no servedModelProvenance (a requested model is not observed serving identity)' };
+  }
+  if (agent.status != null && agent.status !== 'done') return { error: 'pi workflow reviewer status is not done' };
+  const payload = agent.verifier_evidence?.payload ?? agent.structuredOutput;
+  const identity = observedServingIdentity(agent.servedModelProvenance);
+  if (!identity) return { error: 'pi workflow review serving identity is unattributed or source unknown' };
+  const problem = coverageProblem(payload, { requireDone: true });
+  if (problem) return { error: `pi workflow review refused: ${problem}` };
+  if (payload && typeof payload === 'object' && !Array.isArray(payload)
+    && !hasOwn(payload, 'status') && agent.status !== 'done') {
+    return { error: 'pi workflow review refused: status is not done' };
+  }
+  const tokens = agent.tokenUsage?.output ?? review.tokenUsage?.output;
+  if (!finitePositive(tokens)) return { error: 'pi workflow review output_tokens must be a finite number > 0' };
+  const dispatchId = nonEmptyString(agent.callId)
+    || nonEmptyString(agent.decision?.decision_id)
+    || nonEmptyString(agent.runId)
+    || nonEmptyString(review.runId);
+  if (!dispatchId) return { error: 'pi workflow review has no dispatch id' };
+  return {
+    reviewer: {
+      dispatch_id: dispatchId,
+      provider: identity.provider,
+      model: identity.model,
+      output_tokens: tokens,
+      ts: agent.endedAt ?? review.completedAt,
+    },
+  };
+}
+
+function subagentReviewer(review) {
+  const execution = review?.execution;
+  const executionId = execution && typeof execution === 'object' && !Array.isArray(execution)
+    ? nonEmptyString(execution.executionId) : '';
+  const provenance = review?.servedModelProvenance;
+  const hasProvenance = provenance && typeof provenance === 'object' && !Array.isArray(provenance);
+  if (!executionId && !hasProvenance) return null;
+  if (!executionId) return { error: 'pi subagent review has no execution.executionId' };
+  if (!hasProvenance) return { error: 'pi subagent review has no servedModelProvenance (a requested model is not observed serving identity)' };
+  const payload = review.verifier_evidence?.payload ?? review.structuredOutput;
+  const identity = observedServingIdentity(provenance);
+  if (!identity) return { error: 'pi subagent review serving identity is unattributed or source unknown' };
+  const problem = coverageProblem(payload);
+  if (problem) return { error: `pi subagent review refused: ${problem}` };
+  const tokens = review.tokenUsage?.output ?? review.usage?.output ?? review.usage?.completion_tokens ?? review.output_tokens;
+  if (!finitePositive(tokens)) return { error: 'pi subagent review output_tokens must be a finite number > 0' };
+  return {
+    reviewer: {
+      dispatch_id: executionId,
+      provider: identity.provider,
+      model: identity.model,
+      output_tokens: tokens,
+      ts: review.endedAt ?? review.ts,
+    },
+  };
+}
+
+// Legacy reviewers[] first. Otherwise a Pi workflow run or a Pi subagent result.
+// A Pi shape that is present but unattributed fails closed; it does not fall
+// through to a requested model.
+function extractReviewJsonProvenance(review) {
+  const legacy = legacyReviewer(review);
+  if (legacy) return legacy;
+  const workflow = workflowReviewer(review);
+  if (workflow) return workflow;
+  const subagent = subagentReviewer(review);
+  if (subagent) return subagent;
+  const reviewers = Array.isArray(review?.reviewers) ? review.reviewers.length : 0;
+  return {
+    error:
+      'record-gate-review: --review-json carries no reviewer with dispatch_id + provider + model. ' +
+      `Looked in reviewers[] (${reviewers} element(s)). A degraded or errored review has no ` +
+      'provenance to bind — record --status=skipped with a --reason and --digest-file instead.',
+  };
 }
 
 // applyPlanIndex (backfill-waves) moved to lib/bundle.mjs for T2.3 so lib/continue.mjs can
@@ -1823,7 +2091,7 @@ async function main() {
       const seedLock = acquireSeedLock(seedRepoRoot, {
         pid: process.pid,
         host: os.hostname(),
-        session: readEnv('CLAUDE_CODE_SESSION_ID') ?? 'cli',
+        session: resolveSessionId(flags) || 'cli',
       });
       if (!seedLock.ok) {
         die(`seed: another seed holds the repo seed lock (${seedLock.reason}) — serialize, or clear a dead lock with \`mp sweep --apply\``, 1);
@@ -3647,14 +3915,64 @@ async function main() {
         die(`record-gate-review: --gate must be 'spec' or 'plan' (got ${JSON.stringify(gate)})`, 1);
       }
       const status = flags.status === undefined ? 'done' : String(flags.status);
-      if (status !== 'done' && status !== 'skipped') {
-        die(`record-gate-review: --status must be 'done' or 'skipped' (got ${JSON.stringify(status)})`, 1);
+      if (status !== 'done' && status !== 'skipped' && status !== 'not-needed') {
+        die(`record-gate-review: --status must be 'done', 'skipped', or 'not-needed' (got ${JSON.stringify(status)})`, 1);
       }
       const state = loadForWrite(p);
       const descriptors = resolveGateArtifacts({ gate, statePath: p, state, flags, op: 'record' });
       const hash = computeGateHash(descriptors);
       const artifacts = descriptors.map((d) => d.relName);
-      const { done: [doneType], skipped: [skipType] } = reentryEventTypes('artifact-hash', gate);
+      const { done: [doneType], skipped: [skipType], notNeeded: [notNeededType] } = reentryEventTypes('artifact-hash', gate);
+      if (status === 'not-needed') {
+        // Fleet risk-sizing. No receipt, digest, or reviewer — and never a substitute
+        // for a broken reviewer (that remains --status=skipped with evidence).
+        let discovery;
+        try {
+          discovery = assertConfiguredDispatchMap({ host: cliDispatchHost(flags) });
+        } catch (e) {
+          die(`record-gate-review: ${e.message}`, 1);
+        }
+        const reason = flags.reason === undefined ? '' : String(flags.reason);
+        if (!reason.trim()) die('record-gate-review: --reason must be non-empty for --status=not-needed', 1);
+        let specIdentity = null;
+        if (gate === 'spec') {
+          specIdentity = buildIntentIdentity({ statePath: p, skillRoot: resolveInstalledSkillRoot(flags, p) });
+          if (!specIdentity.ok) {
+            die(`record-gate-review: the spec-review checkpoint cannot establish the run's intent identity — ${specIdentity.reason}`, 1);
+          }
+        }
+        const data = {
+          gate,
+          hash,
+          artifacts,
+          reason: reason.trim(),
+          policy_source: discovery.path ?? 'configured',
+          ...(specIdentity?.family === 'schema_backed' ? { identity: specIdentity.identity } : {}),
+        };
+        let summary;
+        if (flags.summary !== undefined) {
+          summary = String(flags.summary);
+          if (REVIEW_SUMMARY_AUDIT_RE.test(summary)) {
+            die('record-gate-review: --summary on --status=not-needed must not claim an adversary/codex review (use hyphenated wording)', 1);
+          }
+        } else {
+          summary = sanitizeNotNeededSummary(`${gate} adversary-review not needed (risk-sized) — ${reason.trim()}`);
+        }
+        const record = {
+          type: notNeededType,
+          ts: flags.ts ?? new Date().toISOString(),
+          data,
+          summary,
+        };
+        let eventsPath;
+        try {
+          eventsPath = appendEvent(p, record);
+        } catch (e) {
+          die(e.message, 1);
+        }
+        out({ recorded: record.type, gate, status, hash, path: eventsPath });
+        break;
+      }
       const data = { hash };
       // --count: findings tally — when given it must be a non-negative integer.
       if (flags.count !== undefined) {
@@ -3688,16 +4006,9 @@ async function main() {
           } catch (e) {
             die(`record-gate-review: --review-json is not valid JSON (${e.message})`, 1);
           }
-          const reviewers = Array.isArray(review.reviewers) ? review.reviewers : [];
-          const r = reviewers.find((x) => x && x.dispatch_id && x.provider && x.model);
-          if (!r) {
-            die(
-              'record-gate-review: --review-json carries no reviewer with dispatch_id + provider + model. ' +
-                `Looked in reviewers[] (${reviewers.length} element(s)). A degraded or errored review has no ` +
-                'provenance to bind — record --status=skipped with a --reason and --digest-file instead.',
-              1,
-            );
-          }
+          const extracted = extractReviewJsonProvenance(review);
+          if (extracted.error) die(extracted.error, 1);
+          const r = extracted.reviewer;
           // Staleness guard. The review result records WHICH files it read but not what they hashed to,
           // so nothing in it proves the review saw the content we are about to bind it to. Without this
           // check --review-json would cheerfully certify a review of the PREVIOUS artifacts against the
@@ -4635,6 +4946,9 @@ async function main() {
     }
 
     case 'finish-step': {
+      if (flags['review-not-needed'] && (flags['review-done'] || flags['codex-done'] || flags['review-skipped'] || flags['codex-skipped'])) {
+        die('finish-step: --review-not-needed cannot be combined with --review-done, --codex-done, --review-skipped, or --codex-skipped', 2);
+      }
       // T2.4: the §2c finalization flow as a re-entrant state machine — re-entry shortcuts,
       // WT snapshot + dirty-commit, verified-at-SHA check, retro write-if-absent, the codex
       // durable guard + event, the branch_finish gate, the chosen disposition (local merge +
@@ -4657,7 +4971,8 @@ async function main() {
       const verify = flags['verify-passed'] ? 'pass' : flags['verify-failed'] ? 'fail' : null;
       // --review-done/--review-skipped are the model-generic flags; --codex-done/--codex-skipped are
       // hidden back-compat aliases for in-flight orchestrator prose that still emits the old names.
-      const reviewAns = (flags['review-done'] || flags['codex-done']) ? 'done'
+      const reviewAns = flags['review-not-needed'] ? 'not-needed'
+                      : (flags['review-done'] || flags['codex-done']) ? 'done'
                       : (flags['review-skipped'] || flags['codex-skipped']) ? 'skipped' : null;
       const docsAns = flags['docs-normalized'] ? 'normalized' : flags['docs-skipped'] ? 'skipped' : null;
       const reviewCountFlag = flags['review-count'] ?? flags['codex-count'];
@@ -4814,7 +5129,7 @@ async function main() {
       // it a seed committing between the two would leave a stale review recorded as fresh —
       // the digest is staleness detection, and the lock is what makes it decisive.
       const reviewLock = acquireSeedLock(repoRoot, {
-        pid: process.pid, host: os.hostname(), session: readEnv('CLAUDE_CODE_SESSION_ID') ?? 'cli',
+        pid: process.pid, host: os.hostname(), session: resolveSessionId(flags) || 'cli',
       });
       if (!reviewLock.ok) {
         die(`record-overlap-review: another seed holds the repo seed lock (${reviewLock.reason}) — serialize, or clear a dead lock with \`mp sweep --apply\``, 1);

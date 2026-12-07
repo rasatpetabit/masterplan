@@ -337,6 +337,7 @@ Every `readEnv`-backed control — set these in the environment, not in config f
 | Variable | Controls | Default |
 |---|---|---|
 | `CLAUDE_CODE_SESSION_ID` | **Guard-D session identity** (the owner lock's identity is the LLM session, not the process). Companion flags: `--session=<id>`, `--host=<host>` to `mp seed` / `mp continue` / `mp record-result` | none — Guard-D refuses without a session id unless the bundle opted out (`--owner-lock=off`) |
+| `PI_SESSION_ID` | **Guard-D session identity on Pi** when `CLAUDE_CODE_SESSION_ID` is unset. Resolution order is `--session`, then `CLAUDE_CODE_SESSION_ID`, then `PI_SESSION_ID`. Not read by `mp context-status` (that verb only parses Claude Code transcripts) | none — Guard-D refuses without a session id unless the bundle opted out (`--owner-lock=off`) |
 | `MP_DISPATCH_WAVE_CONCURRENCY` | Caps the wave fan-out parallelism (`lib/continue.mjs`, clamped to the descriptor count) | `8` |
 | `MP_ROUTING_POLICY` | **Retired** — setting it throws `RETIRED_ROUTING_POLICY`; unset it, use `MP_DISPATCH_MAP` for C1 discovery, and migrate model choices to inference routing | unset (must not be set) |
 | `MP_DISPATCH_MAP` | Explicit path to the model-free C1 dispatch map read at every dispatch (`lib/dispatch/routing-policy.mjs`); when set, it must exist (no fallback) | `~/.pi/workflows/dispatch-map.json`; unconfigured on non-Pi hosts when absent |
@@ -358,7 +359,8 @@ Every `readEnv`-backed control — set these in the environment, not in config f
 Every finish-time review outcome — success, skip, or defensive arm — emits a durable event to `events.jsonl`. Searchable by `adversary_review*` prefix (legacy `codex_review*` events from in-flight bundles still satisfy the re-entry guard):
 
 - `adversary_review` — review completed (summary: `adversary review complete ...`). `data.reviewer` names who reviewed (model ref or class); `data.fallback = { reason }` is present when the review came from a **fallback** reviewer and says why the primary was replaced.
-- `adversary_review_skipped` — review was configured but didn't run (summary includes a typed reason: `state.review.adversary not armed`, `codex_host_suppressed`, or `no_base_branch`).
+- `adversary_review_not_needed` — a configured host's risk sizing recorded that this HEAD does not need a whole-branch review (summary is hyphenated: `adversary-review not needed (risk-sized) — …`, so it is not counted as a review invocation). Bound to `data.sha`; a new HEAD re-arms the review. Refused without a configured dispatch map.
+- `adversary_review_skipped` — review was configured but didn't run (summary includes a typed reason: `state.review.adversary not armed`, `codex_host_suppressed`, or `no_base_branch`). A skip is an outage or an unarmed gate, not a risk-sizing decision.
 - `adversary_review_defensively_armed` — legacy bundle missing the review config was defensively armed once at the finish gate (one-time per bundle, presence-scoped).
 
 A future `adversary_review_configured_but_zero_invocations` audit (not yet implemented) would flag bundles where review is armed but no `adversary review` event landed.

@@ -2,7 +2,12 @@
 
 **Applies to:** adversary review paths masterplan owns — per-task execution review (the native
 review seam from `mp dispatch-wave` / `reviewNativeResult` when `state.review.adversary` is
-enabled) and whole-branch finish review (`run_adversary_review`, §2c). On configured hosts, review
+enabled) and whole-branch finish review (`run_adversary_review`, §2c). A fleet risk-sizing
+record (`record-gate-review --status=not-needed`, whole-wave `stakes: "none"`, or
+`finish-step --review-not-needed`) is an explicit audited decision that the review is not
+required, allowed only when host dispatch-map discovery is `configured`, and bound to the
+artifact hash or commit tip. It is not an outage skip and is refused on an unconfigured host.
+On configured hosts, review
 intent is discovered from C1 (`MP_DISPATCH_MAP`, else `~/.pi/workflows/dispatch-map.json`; phase
 `challenge`) and executed by the Pi governed boundary; unconfigured Claude Code and Codex hosts use
 host-native selection. No model is named in masterplan.
@@ -40,9 +45,12 @@ every `done` task:
 4. Project the harness review record into the compact canonical shape:
    `verdict ∈ { approve, rework, reject, error }` plus findings and harness metadata.
    On a newly submitted receipt, `approve` with blocking findings and `rework` with
-   none are malformed and block; `reject` with none stays valid. The fleet reviewer shape
-   (`disposition`, `blockers[]`, `advisories[]`) is not accepted at this boundary: a receipt
-   without `final_verdict` is malformed. Stored reviews are read as they were before.
+   none are malformed and block; `reject` with none stays valid. A pure fleet reviewer
+   receipt (`disposition`, `blockers[]`, `advisories[]`, non-negative integer
+   `regions_unreviewed`) is accepted here and mapped onto the canonical verdict
+   (`accept` → `approve`, `revise` → `rework`, `reject` → `reject`,
+   `inconclusive` → `error`). A receipt that mixes fleet keys with `final_verdict`,
+   `findings`, or `blocking_findings` fails closed. Stored reviews are read as they were before.
 5. Persist before `recordWaveResult`.
 
 A submitted `review` that is not an object counts as no review.
@@ -111,6 +119,8 @@ review. It runs the harness-native adversary class/panel over the branch diff.
 Pi dispatches the returned model-free challenge intent through the governed boundary, which owns recovery and records C3. Other hosts review on their own model. The persisted project-qualified finish-review subject survives repairs and process restart. Existing active episodes without a subject need an active-episode migration receipt; no fresh budget is allocated automatically.
 
 Only newly seeded bundles carry `finish_review_new:true`, consumed atomically when the subject is persisted before emission. Missing review events do not establish newness: the legacy producer emitted without logging a request. Subjectless, unmarked episodes therefore remain migration-required; reading an old bundle never adds the marker.
+
+`mp finish-step --review-not-needed --review-reason="<risk rationale>"` records `adversary_review_not_needed` at the current HEAD when discovery is configured, stakes are not critical, and no non-approving review (`revise`, `rework`, `reject`, `inconclusive`) already exists at that HEAD. The summary is hyphenated (`adversary-review not needed`) so it is not an invocation of review. A later HEAD does not reuse the record. `--review-skipped` stays refused: a routing failure is not this deferral.
 
 An armed `branch_finish` gate persists its reviewed head. After worktree teardown, validation uses the surviving branch tip or durable retirement/gate tip, plus MAIN-side landing evidence (or recorded discard intent). Completed review at that tip is still required; worktree absence and outage-only receipts never exempt the guard.
 

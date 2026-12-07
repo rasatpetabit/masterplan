@@ -304,6 +304,15 @@ export const REGISTRY = [
     },
   },
   {
+    id: 'PI_SESSION_ID',
+    kind: 'env',
+    describe: 'PI_SESSION_ID is the Guard-D session id when CLAUDE_CODE_SESSION_ID is unset',
+    values: ['pi-session-a', 'pi-session-b'],
+    vary: (input, v) => ({ ...input, PI_SESSION_ID: v }),
+    promptOnly: false,
+    observe: async ({ input, fixtures }) => fixtures[input._id].piSession,
+  },
+  {
     id: 'MP_CONTEXT_WINDOW',
     kind: 'env',
     describe: 'MP_CONTEXT_WINDOW changes the resolved context window (window_source env)',

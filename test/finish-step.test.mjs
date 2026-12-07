@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 
 import { finishStep } from '../lib/finish-step.mjs';
 import { preflightFinishLoci, finishOtherLoci, ownsMergeInProgress } from '../lib/finish-loci.mjs';
@@ -18,6 +19,13 @@ import { liveCheckDigest } from '../lib/finish.mjs';
 import { readState, writeState, buildSeedState, appendEvent } from '../lib/bundle.mjs';
 import { buildOwnerIdentity } from '../lib/owner.mjs';
 import { acquireOwner } from '../lib/owner-fs.mjs';
+import { captureSchema, registerSchemaSnapshotModule } from '../lib/interview.mjs';
+import { captureSchemaSnapshot, computeSkillIdentity } from '../lib/schema-snapshot.mjs';
+import { resolveReconciliationTarget, buildReconciliationRows, recordReconciliation } from '../lib/reconcile-intent.mjs';
+import { buildIntentIdentity } from '../lib/checkpoint-evidence.mjs';
+import { encodeIntentBlock, INTENT_CODEC_VERSION } from '../lib/goals.mjs';
+
+const dispatchFixture = JSON.parse(fs.readFileSync(new URL('./fixtures/dispatch-map.json', import.meta.url), 'utf8'));
 
 // Every fixture builds a git repo under os.tmpdir(); without this they accumulate across
 // runs and fill a shared /tmp. Registered here, removed once when the file finishes.
@@ -243,6 +251,244 @@ test('adversary review: armed (new key) → run_adversary_review once; done-even
   assert.equal(op.review.present, true);
 });
 
+function emptyReviewHome() {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mp-finish-review-home-'));
+  FIXTURE_TMPDIRS.push(home);
+  return home;
+}
+
+test('finish review: risk-sized not-needed clears the gate only on a configured host, at that HEAD', () => {
+  const fx = makeFixture({ state: { review: { adversary: 'on' } } });
+  fx.step({ verify: 'pass' });
+  fs.writeFileSync(path.join(fx.bundleDir, 'retro.md'), '# retro\n');
+  const unconfigured = () => fx.step({
+    review: 'not-needed',
+    reviewReason: 'comment-only diff; git revert restores it',
+    host: 'claude-code',
+    discoveryOptions: { homeDir: emptyReviewHome(), env: {} },
+  });
+  assert.throws(unconfigured, /configured host dispatch map/);
+  assert.equal(readEvents(fx.bundleDir).some((e) => e.type === 'adversary_review_not_needed'), false);
+  assert.equal(fx.step({ policy: dispatchFixture, host: 'claude-code' }).op, 'run_adversary_review');
+
+  assert.throws(() => fx.step({
+    review: 'not-needed', reviewReason: '   ', policy: dispatchFixture, host: 'claude-code',
+  }), /non-empty --review-reason/);
+  assert.throws(() => fx.step({
+    review: 'not-needed', reviewReason: 'low risk', stakes: 'critical', policy: dispatchFixture, host: 'claude-code',
+  }), /critical stakes/);
+
+  const head = git(fx.WT, 'rev-parse', 'HEAD');
+  appendEvent(fx.statePath, {
+    type: 'adversary_review', ts: '2026-01-01T00:00:00Z',
+    summary: 'adversary review complete — revise',
+    data: { sha: head, verdict: 'revise', count: 1 },
+  });
+  assert.throws(() => fx.step({
+    review: 'not-needed', reviewReason: 'low risk', policy: dispatchFixture, host: 'claude-code',
+  }), /non-approving review already exists/);
+  const eventsPath = path.join(fx.bundleDir, 'events.jsonl');
+  const kept = fs.readFileSync(eventsPath, 'utf8').split('\n').filter((line) => !line.includes('"verdict":"revise"'));
+  fs.writeFileSync(eventsPath, kept.filter(Boolean).join('\n') + (kept.filter(Boolean).length ? '\n' : ''));
+
+  const op = fx.step({
+    review: 'not-needed',
+    reviewReason: 'comment-only diff; git revert restores it',
+    reviewBase: 'main',
+    policy: dispatchFixture,
+    host: 'claude-code',
+  });
+  assert.equal(op.gate, 'branch_finish');
+  assert.equal(op.review.present, true);
+  assert.equal(op.review.not_needed, true);
+  assert.equal(op.review.digest, null);
+  assert.equal(op.review.count, null);
+  assert.equal(op.review.base, 'main');
+  assert.match(op.review.reason, /comment-only diff/);
+  const ev = readEvents(fx.bundleDir).find((e) => e.type === 'adversary_review_not_needed');
+  assert.equal(ev.summary, 'adversary-review not needed (risk-sized) — comment-only diff; git revert restores it');
+  assert.equal(/\b(codex|adversary)\s+review\b/.test(ev.summary), false);
+  assert.equal(ev.data.policy_source, 'configured');
+  assert.equal(ev.data.sha, head);
+  assert.equal(ev.data.subject, readState(fx.statePath).finish_review_subject);
+
+  write(fx.WT, 'src/a.txt', 'moved\n');
+  git(fx.WT, 'add', 'src/a.txt');
+  git(fx.WT, 'commit', '-q', '-m', 'move head');
+  assert.throws(() => fx.step(), /governed review required/);
+});
+
+test('spec gate re-arm accepts a risk-sized not-needed record at the current hash and re-arms on edit', () => {
+  const fx = makeFixture({ state: { goals_enabled: true, review: { adversary: false } } });
+  fs.writeFileSync(path.join(fx.bundleDir, 'spec.md'), '# spec\n');
+  fs.writeFileSync(path.join(fx.bundleDir, 'goals.md'), 'topic: |\n  original\n\n## Intent\nwhy: test\n');
+  const hashOf = () => {
+    const h = createHash('sha256');
+    for (const rel of ['spec.md', 'goals.md']) {
+      h.update(rel); h.update('\0'); h.update(fs.readFileSync(path.join(fx.bundleDir, rel))); h.update('\0');
+    }
+    return `sha256:${h.digest('hex')}`;
+  };
+  appendEvent(fx.statePath, {
+    type: 'spec_adversary_review_not_needed',
+    ts: '2026-01-01T00:00:00Z',
+    summary: 'spec adversary-review not needed (risk-sized) — wording only',
+    data: { gate: 'spec', hash: hashOf(), reason: 'wording only', policy_source: 'configured' },
+  });
+  let op = fx.step();
+  assert.equal(op.op, 'run_verify');
+  op = fx.step({ verify: 'pass' });
+  assert.equal(op.op, 'write_retro', JSON.stringify(op));
+  fs.writeFileSync(path.join(fx.bundleDir, 'goals.md'), 'topic: |\n  edited\n\n## Intent\nwhy: test\n');
+  op = fx.step();
+  assert.equal(op.ask, 'spec_gate_rearmed');
+  assert.equal(op.hash, hashOf());
+});
+
+function schemaBackedGoals() {
+  const authoritative = {
+    version: INTENT_CODEC_VERSION,
+    schema: { identity: 'design-intent@fixture', format_version: 1 },
+    sections: {
+      purpose: { body: 'The finish spec gate rechecks identity.\n' },
+      non_goals: { items: ['no silent pass'] },
+      top_invariant: { body: 'A drifted reconciliation re-arms the spec gate.' },
+      direction: { body: 'Bytes of spec.md and goals.md can stay put.' },
+      posture: { body: 'Fail closed.' },
+    },
+    context: { outcome: { body: 'identity matches or the gate rearms' }, done_means: { body: 'release' } },
+    evidence: [{ section: 'purpose', source: 'operator interview 2026-09-06' }],
+    reconciliation: [{ target: 'repository INTENT.md §1', status: 'verified' }],
+  };
+  const enc = encodeIntentBlock(authoritative);
+  assert.ok(enc.ok, JSON.stringify(enc));
+  return `topic: |\n  Schema-backed finish fixture.\n${enc.block}\n## G1: Works\n## G2: Fast\n## G3: Documented\n`;
+}
+
+function recordFinishReconciliation(statePath) {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mp-finish-recon-'));
+  FIXTURE_TMPDIRS.push(tmp);
+  const target = path.join(tmp, 'target');
+  fs.mkdirSync(target);
+  git(target, 'init', '-q', '--initial-branch=main');
+  git(target, 'config', 'user.email', 'test@test');
+  git(target, 'config', 'user.name', 'test');
+  git(target, 'config', 'commit.gpgsign', 'false');
+  fs.writeFileSync(path.join(target, 'INTENT.md'), '# INTENT\n\n## Purpose\nKeep work resumable.\n\n## Top invariant\nNothing is silently lost.\n\n## Non-goals\nNo general framework.\n');
+  fs.writeFileSync(path.join(target, 'README.md'), 'fixture\n');
+  git(target, 'add', '-A');
+  git(target, 'commit', '-q', '-m', 'init');
+  const consumer = path.join(tmp, 'consumer');
+  execFileSync('git', ['clone', '-q', target, consumer], { encoding: 'utf8' });
+  const resolved = resolveReconciliationTarget({ repository: consumer, remote: 'origin', ref: 'main', now: 1757112000000 });
+  assert.equal(resolved.ok, true, JSON.stringify(resolved));
+  const rows = buildReconciliationRows({
+    identity: resolved.identity,
+    statePath,
+    verdictBySection: { Purpose: 'serves', 'Top invariant': 'serves', 'Non-goals': 'serves' },
+  });
+  assert.equal(rows.ok, true, JSON.stringify(rows));
+  return recordReconciliation({ statePath, record: rows.record, at: 1757112000001 });
+}
+
+test('spec gate re-arm rechecks schema-backed risk-sizing identity without requiring spec or goals bytes to change', () => {
+  const fx = makeFixture({ slug: 'schema-rearm', state: { goals_enabled: true, review: { adversary: false } } });
+  const skillRoot = path.join(fx.bundleDir, 'skill');
+  const schema = {
+    version: 1,
+    core: ['Purpose'],
+    standard_extensions: ['Audience', 'Core bet', 'Direction', 'Posture'],
+    checked_sections: ['Purpose', 'Top invariant', 'Non-goals', 'Direction', 'Posture'],
+    check_verdicts: ['serves', 'neutral', 'fights', 'unavailable'],
+    plan_level: {
+      anchor_key: 'topic',
+      reconciliation: 'Reconciliation',
+      reconciliation_unit: 'section',
+      reconciliation_verdicts: ['serves', 'neutral', 'conflicts'],
+      goal_heading_pattern: '^## G\\d+:',
+    },
+  };
+  fs.mkdirSync(skillRoot, { recursive: true });
+  fs.writeFileSync(path.join(skillRoot, 'SKILL.md'), '# fixture design-intent\n');
+  fs.writeFileSync(path.join(skillRoot, 'schema.json'), `${JSON.stringify(schema, null, 2)}\n`);
+  fs.writeFileSync(path.join(skillRoot, 'manifest.json'), `${JSON.stringify({
+    manifest_version: 1, skill: 'fixture-intent', host_contract_version: 1, schema_format_version: 1,
+    identity: { algorithm: 'sha256', closed_file_set: ['SKILL.md', 'manifest.json', 'schema.json'] },
+  }, null, 2)}\n`);
+  registerSchemaSnapshotModule({ captureSchemaSnapshot, computeSkillIdentity });
+  captureSchema({ statePath: fx.statePath, skillRoot });
+  const goals = schemaBackedGoals();
+  const spec = '# spec\nunchanged\n';
+  fs.writeFileSync(path.join(fx.bundleDir, 'goals.md'), goals);
+  fs.writeFileSync(path.join(fx.bundleDir, 'spec.md'), spec);
+  recordFinishReconciliation(fx.statePath);
+  const identity = buildIntentIdentity({ statePath: fx.statePath, skillRoot });
+  assert.equal(identity.ok, true, identity.reason);
+  assert.equal(identity.family, 'schema_backed');
+  const hashOf = () => {
+    const h = createHash('sha256');
+    for (const rel of ['spec.md', 'goals.md']) {
+      h.update(rel); h.update('\0'); h.update(fs.readFileSync(path.join(fx.bundleDir, rel))); h.update('\0');
+    }
+    return `sha256:${h.digest('hex')}`;
+  };
+  const specHash = hashOf();
+  appendEvent(fx.statePath, {
+    type: 'spec_adversary_review_not_needed',
+    ts: '2026-01-01T00:00:00Z',
+    summary: 'spec adversary-review not needed (risk-sized) — wording only',
+    data: { gate: 'spec', hash: specHash, reason: 'wording only', policy_source: 'configured', identity: identity.identity },
+  });
+  const step = (extra = {}) => fx.step({ skillRoot, ...extra });
+  let op = step();
+  assert.equal(op.op, 'run_verify', JSON.stringify(op));
+  op = step({ verify: 'pass' });
+  assert.equal(op.op, 'write_retro', JSON.stringify(op));
+
+  const eventsPath = path.join(fx.bundleDir, 'events.jsonl');
+  const rewrite = (mutate) => {
+    const lines = fs.readFileSync(eventsPath, 'utf8').split('\n').filter(Boolean).map((line) => {
+      const rec = JSON.parse(line);
+      if (rec.type === 'spec_adversary_review_not_needed') mutate(rec);
+      return JSON.stringify(rec);
+    });
+    fs.writeFileSync(eventsPath, `${lines.join('\n')}\n`);
+  };
+  rewrite((rec) => { rec.data.identity = { ...rec.data.identity, reconciliation_digest: 'sha256:' + 'ab'.repeat(32) }; });
+  op = step();
+  assert.equal(op.ask, 'spec_gate_rearmed', JSON.stringify(op));
+  assert.equal(op.hash, specHash);
+  assert.match(op.reason, /no longer verifies against the current intent identity/);
+  assert.match(op.reason, /reconciliation_digest/);
+  assert.equal(fs.readFileSync(path.join(fx.bundleDir, 'spec.md'), 'utf8'), spec);
+  assert.equal(fs.readFileSync(path.join(fx.bundleDir, 'goals.md'), 'utf8'), goals);
+
+  rewrite((rec) => {
+    rec.data.intent_identity = identity.identity;
+    delete rec.data.identity;
+  });
+  op = step();
+  assert.equal(op.op, 'write_retro', JSON.stringify(op));
+});
+
+test('finish review: a risk-sized reason that names an adversary or codex review stays verbatim and is hyphenated only in the summary', () => {
+  const fx = makeFixture({ state: { review: { adversary: 'on' } } });
+  fx.step({ verify: 'pass' });
+  fs.writeFileSync(path.join(fx.bundleDir, 'retro.md'), '# retro\n');
+  const reason = 'whole-branch adversary review unnecessary';
+  const op = fx.step({
+    review: 'not-needed',
+    reviewReason: reason,
+    policy: dispatchFixture,
+    host: 'claude-code',
+  });
+  assert.equal(op.gate, 'branch_finish', JSON.stringify(op));
+  const ev = readEvents(fx.bundleDir).find((e) => e.type === 'adversary_review_not_needed');
+  assert.equal(ev.data.reason, reason);
+  assert.equal(/\b(codex|adversary)\s+review\b/i.test(ev.summary), false);
+  assert.match(ev.summary, /adversary-review/);
+});
+
 test('CLI forwards Codex host into the finish review handoff', () => {
   const fx = makeFixture({ state: { review: { adversary: 'on' } } });
   fx.step({ verify: 'pass' });
@@ -295,6 +541,47 @@ test('adversary review verdict: --review-verdict lands on the event data; absent
   assert.equal(fx3.step().op, 'run_adversary_review');
   assert.throws(() => fx3.step({ review: 'done', reviewVerdict: 'ship-it' }), /--review-verdict must be one of approve\|revise\|rework\|reject/);
   assert.equal(readEvents(fx3.bundleDir).filter((e) => e.type === 'adversary_review').length, 0, 'nothing written for a bad verdict');
+});
+
+test('adversary review verdict: --review-verdict=accept records approve and satisfies the finish gate', () => {
+  const fx = armedFixture();
+  const op = walkToReview(fx, { policy: fixture });
+  assert.equal(op.reviewReason, undefined, 'the first finish review has no prior verdict');
+  fs.writeFileSync(op.digest_path, 'Complete review: accepted.\n');
+  const gate = fx.step({ review: 'done', reviewVerdict: 'accept', reviewCount: 0,
+    reviewBase: op.base, reviewDigestFile: op.digest_path });
+  assert.equal(gate.gate, 'branch_finish');
+  const receipt = readEvents(fx.bundleDir).find((e) => e.type === 'adversary_review');
+  assert.equal(receipt.data.verdict, 'approve');
+});
+
+test('finish re-review names a non-approving prior and stays silent after a settled approve', () => {
+  const reopen = (fx) => {
+    writeState(fx.statePath, { ...readState(fx.statePath), pending_gate: null });
+    write(fx.WT, 'src/a.txt', `edit ${Date.now()}\n`);
+    git(fx.WT, 'add', '.');
+    git(fx.WT, 'commit', '-qm', 'edit after review');
+    const op = fx.step({ verify: 'pass', policy: fixture });
+    return op.op === 'run_adversary_review' ? op : fx.step({ policy: fixture });
+  };
+  const fx = armedFixture();
+  const first = walkToReview(fx, { policy: fixture });
+  fs.writeFileSync(first.digest_path, 'Revise the branch.\n');
+  fx.step({ review: 'done', reviewVerdict: 'revise', reviewCount: 1, reviewBase: first.base, reviewDigestFile: first.digest_path });
+  const prior = git(fx.WT, 'rev-parse', 'HEAD');
+  const again = reopen(fx);
+  assert.equal(again.op, 'run_adversary_review');
+  const head = git(fx.WT, 'rev-parse', 'HEAD');
+  assert.equal(again.reviewReason,
+    `Verify fixes for prior finish review (revise) at ${prior.slice(0, 12)} against current HEAD ${head.slice(0, 12)}`);
+
+  const approved = armedFixture();
+  const opened = walkToReview(approved, { policy: fixture });
+  fs.writeFileSync(opened.digest_path, 'Approved.\n');
+  approved.step({ review: 'done', reviewVerdict: 'approve', reviewCount: 0, reviewBase: opened.base, reviewDigestFile: opened.digest_path });
+  const next = reopen(approved);
+  assert.equal(next.op, 'run_adversary_review');
+  assert.equal(next.reviewReason, undefined, 'an earlier approve is a settled claim');
 });
 
 test('adversary review skip: outage is not an owner opt-out', () => {

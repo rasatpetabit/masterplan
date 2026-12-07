@@ -8,8 +8,8 @@
 // checks ignore repoRoot and read host paths via opts (homeDir / now / gitExec), which keeps
 // them unit-testable without touching the real host. This dispatcher only DISCOVERS, RUNS
 // (crash-isolated), aggregates, prints, and exits non-zero iff any finding is ERROR. No check
-// logic lives here. Replaces v7's 2,116-line parts/doctor.md (53 prose checks; deleted at the cutover) with 13
-// testable modules; the ~38 self-instrumentation checks are deleted, release-hygiene -> CI.
+// logic lives here. Replaces v7's 2,116-line parts/doctor.md (53 prose checks; deleted at the cutover) with
+// auto-discovered check modules; the ~38 self-instrumentation checks are deleted, release-hygiene -> CI.
 import { readdirSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';

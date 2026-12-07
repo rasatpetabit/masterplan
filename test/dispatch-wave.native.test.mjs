@@ -39,7 +39,7 @@ import { captureWatchBaseline, watchBaselinePath, writeWatchBaseline } from '../
 import { captureFullWorkingDiff, captureWorkingReview, rebuildFullWorkingDiff } from '../lib/working-diff.mjs';
 import { fingerprintReviewContext } from '../lib/recovery-controller.mjs';
 import { worktreeBranchFor, worktreePathFor } from '../lib/worktree.mjs';
-import { resolveTaskReviewAttempt, taskEpisodeEligibleForCompletion } from '../lib/review-episode.mjs';
+import { resolveTaskReviewAttempt, reviewEpisodeIntent, taskEpisodeEligibleForCompletion } from '../lib/review-episode.mjs';
 import { projectReviewRecord } from '../lib/task-review.mjs';
 import { sha256hex, stableStringify } from '../lib/canonical.mjs';
 const dispatchFixture = JSON.parse(fs.readFileSync(new URL('./fixtures/dispatch-map.json', import.meta.url), 'utf8'));
@@ -546,6 +546,144 @@ for (const taskReviews of [[], { 1: null }, { 1: { stakes: 'low', reason: 'bad e
     assert.equal(readWaveDispatchRecord(fx.bundleDir, 1), null);
   });
 }
+
+test('whole-wave stakes none is a configured-host opt-out and stays off the review seam', async () => {
+  const none = { 1: { stakes: 'none', reason: 'Task 1 fixes a comment only; git revert restores it.' } };
+  const unconfiguredHome = mkdtempTracked(path.join(os.tmpdir(), 'mp-wave-unconfigured-'));
+  const refused = makeNativeFixture({ slug: 'wave-none-refused', review: { adversary: true } });
+  launchNative(refused);
+  await assert.rejects(() => dispatchWaveViaFabric({
+    statePath: refused.statePath, self: refused.self, now: 2000, host: 'claude-code',
+    discoveryOptions: { homeDir: unconfiguredHome, env: {} },
+    taskReviews: none,
+  }), /configured host dispatch map/);
+  assert.equal(readWaveDispatchRecord(refused.bundleDir, 1), null);
+
+  const home = mkdtempTracked(path.join(os.tmpdir(), 'mp-wave-configured-'));
+  fs.mkdirSync(path.join(home, '.pi', 'workflows'), { recursive: true });
+  fs.copyFileSync(new URL('./fixtures/dispatch-map.json', import.meta.url), path.join(home, '.pi', 'workflows', 'dispatch-map.json'));
+  const fx = makeNativeFixture({ slug: 'wave-none', review: { adversary: true } });
+  launchNative(fx);
+  const launch = await dispatchWaveViaFabric({
+    statePath: fx.statePath, self: fx.self, now: 2000, host: 'claude-code',
+    discoveryOptions: { homeDir: home, env: {} },
+    taskReviews: none,
+  });
+  assert.equal(launch.outcome, 'native-spawn-plan');
+  assert.equal(launch.record.review_context.enabled, false);
+  assert.equal(launch.record.review_context.risk_sizing.stakes, 'none');
+  assert.equal(launch.record.review_context.risk_sizing.policy_source, path.join(home, '.pi', 'workflows', 'dispatch-map.json'));
+  assert.deepEqual(launch.record.review_context.episodes, {});
+  const events = fs.readFileSync(path.join(fx.bundleDir, 'events.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  const sized = events.filter((event) => event.type === 'wave_adversary_review_not_needed');
+  assert.equal(sized.length, 1);
+  assert.match(sized[0].summary, /^wave 1 adversary-review not needed \(risk-sized\) — /);
+  assert.equal(/\b(codex|adversary)\s+review\b/.test(sized[0].summary), false);
+  assert.equal(sized[0].data.policy_source, launch.record.review_context.risk_sizing.policy_source);
+  assert.deepEqual(sized[0].data.tasks, none);
+
+  const again = await dispatchWaveViaFabric({
+    statePath: fx.statePath, self: fx.self, now: 2100, host: 'claude-code', takeover: true,
+    discoveryOptions: { homeDir: home, env: {} },
+    taskReviews: none,
+  });
+  assert.equal(again.record.review_context.enabled, false);
+  const replayed = fs.readFileSync(path.join(fx.bundleDir, 'events.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line))
+    .filter((event) => event.type === 'wave_adversary_review_not_needed');
+  assert.equal(replayed.length, 1, 'a retry of the same wave does not append another risk-sizing event');
+
+  write(fx.WT, 'src/a.txt', 'comment\n');
+  const nativeResult = { wave: 1, tasks: [{ task_id: 1, digest: workerDigest(1, 'done') }] };
+  const passed = await reviewNativeResult({
+    statePath: fx.statePath, self: fx.self, now: 3000, result: nativeResult, policy: dispatchFixture,
+  });
+  assert.equal(passed, nativeResult, 'enabled:false is the existing reviewNativeResult no-op');
+  const authorized = authorizeRecording({
+    statePath: fx.statePath, state: readState(fx.statePath), result: nativeResult, worktree: fx.WT,
+  });
+  assert.equal(authorized.reviewEnabled, false);
+  assert.equal(taskEpisodeEligibleForCompletion(fx.statePath, readState(fx.statePath), readState(fx.statePath).tasks[0]), true);
+  const recorded = recordWaveResult({
+    statePath: fx.statePath, result: nativeResult, self: fx.self, now: 3200, worktree: fx.WT,
+  });
+  assert.equal(recorded.outcome, 'recorded');
+  assert.deepEqual(recorded.recorded, [1]);
+  assert.equal(readState(fx.statePath).tasks[0].status, 'done');
+});
+
+test('whole-wave stakes none refuses critical stakes and persisted escalation floors', async () => {
+  const critical = makeNativeFixture({ slug: 'wave-none-critical', review: { adversary: true, stakes: 'critical' } });
+  launchNative(critical);
+  await assert.rejects(() => dispatchWaveViaFabric({
+    statePath: critical.statePath, self: critical.self, now: 2000, policy: dispatchFixture,
+    taskReviews: { 1: { stakes: 'none', reason: 'comment only' } },
+  }), /critical stakes require independent review/);
+  assert.equal(readWaveDispatchRecord(critical.bundleDir, 1), null);
+
+  for (const [label, extra] of [
+    ['raiseTier', { raiseTier: 'frontier' }],
+    ['raiseEffort', { raiseEffort: 'xhigh' }],
+    ['independentOf', { independentOf: ['other-vendor'] }],
+    ['noSubstitute', { noSubstitute: true }],
+  ]) {
+    const fx = makeNativeFixture({ slug: `wave-none-${label}`, review: { adversary: true, ...extra } });
+    launchNative(fx);
+    await assert.rejects(() => dispatchWaveViaFabric({
+      statePath: fx.statePath, self: fx.self, now: 2000, policy: dispatchFixture,
+      taskReviews: { 1: { stakes: 'none', reason: 'comment only' } },
+    }), /persisted escalation\/independence constraints/, label);
+    assert.equal(readWaveDispatchRecord(fx.bundleDir, 1), null, label);
+  }
+});
+
+test('whole-wave stakes none hyphenates an adversary or codex claim only in the summary', async () => {
+  const reason = 'Task 1 needs no adversary review; a codex review would duplicate a comment fix';
+  const none = { 1: { stakes: 'none', reason } };
+  const fx = makeNativeFixture({ slug: 'wave-none-wording', review: { adversary: true } });
+  launchNative(fx);
+  const launch = await dispatchWaveViaFabric({
+    statePath: fx.statePath, self: fx.self, now: 2000, policy: dispatchFixture, taskReviews: none,
+  });
+  assert.equal(launch.outcome, 'native-spawn-plan');
+  const sized = fs.readFileSync(path.join(fx.bundleDir, 'events.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line))
+    .filter((event) => event.type === 'wave_adversary_review_not_needed');
+  assert.equal(sized.length, 1);
+  assert.equal(sized[0].data.tasks['1'].reason, reason);
+  assert.equal(/\b(codex|adversary)\s+review\b/i.test(sized[0].summary), false);
+  assert.match(sized[0].summary, /adversary-review/);
+  assert.match(sized[0].summary, /codex-review/);
+});
+
+test('stakes none refuses a mixed wave and a downgrade of a reviewed wave', async () => {
+  const fx = makeNativeFixture({ slug: 'wave-none-mixed', review: { adversary: true } });
+  const tasks = [1, 2].map((id) => ({ id, wave: 1, status: 'pending', files: [`src/t${id}.txt`] }));
+  writeState(fx.statePath, { ...readState(fx.statePath), tasks });
+  write(fx.bundleDir, 'plan.index.json', JSON.stringify({ tasks: tasks.map((t) => planEntry(t.id, 1, t.files)) }));
+  launchNative(fx);
+  await assert.rejects(() => dispatchWaveViaFabric({
+    statePath: fx.statePath, self: fx.self, now: 2000, policy: dispatchFixture,
+    taskReviews: {
+      1: { stakes: 'none', reason: 'comment only' },
+      2: { stakes: 'routine', reason: 'still a behavior change' },
+    },
+  }), /whole wave/);
+  assert.equal(readWaveDispatchRecord(fx.bundleDir, 1), null);
+
+  const reviewed = makeNativeFixture({ slug: 'wave-none-downgrade', review: { adversary: true } });
+  launchNative(reviewed);
+  await dispatchWaveViaFabric({ statePath: reviewed.statePath, self: reviewed.self, now: 2000, policy: dispatchFixture });
+  await assert.rejects(() => dispatchWaveViaFabric({
+    statePath: reviewed.statePath, self: reviewed.self, now: 2100, takeover: true, policy: dispatchFixture,
+    taskReviews: { 1: { stakes: 'none', reason: 'too late' } },
+  }), /retries keep frozen episodes/);
+  assert.equal(readWaveDispatchRecord(reviewed.bundleDir, 1).review_context.enabled, true);
+});
+
+test("reviewEpisodeIntent fails closed if stakes 'none' reaches an episode", () => {
+  assert.throws(() => reviewEpisodeIntent({
+    review_context: { episodes: { 1: { subject: 'repo::bundle/wave-1/task-1', stakes: 'none', reason: 'no' } } },
+  }, 1, {}, {}), /stakes 'none' cannot dispatch a review episode/);
+});
 
 test('CLI dispatch-wave reads per-task sizing from the existing reviews-file flag', () => {
   const fx = makeNativeFixture({ extra: { concurrency: { owner_lock: 'off' } } });
@@ -3258,6 +3396,10 @@ test('review flow: retry issues only blocked tasks with their earlier blocking f
   assert.deepEqual(jobs.map((job) => job.task_id), [2, 3]);
   assert.deepEqual(jobs.map((job) => job.prior_blocking_findings), [fx.block(2).blocking_findings, fx.block(3).blocking_findings]);
   assert.deepEqual(jobs.map((job) => job.already_issued), [false, false]);
+  assert.deepEqual(jobs.map((job) => job.reviewReason), [
+    'Verify resolution of prior blocking finding(s) on task 2: fix task 2',
+    'Verify resolution of prior blocking finding(s) on task 3: fix task 3',
+  ]);
 });
 
 test('review flow: a mixed independent batch commits only the approval and returns rework with both findings', async () => {
@@ -3401,11 +3543,29 @@ test('review flow: rework without findings is malformed and the task is not reco
 
 const fleetOnlyReceipt = { disposition: 'accept', blockers: [], advisories: [], harness: healthyHarness() };
 const mixedReceipt = { ...fleetOnlyReceipt, blocking_findings: [{ summary: 'SQL injection in auth' }] };
-for (const [label, receipt, reason] of [
-  ['a fleet-only receipt', fleetOnlyReceipt, 'invalid final_verdict'],
-  ['a fleet receipt with canonical blocking findings and no final_verdict', mixedReceipt, 'invalid final_verdict'],
-  ['a canonical approve with blocking findings even when fleet arrays are empty',
-    { ...mixedReceipt, final_verdict: 'approve' }, 'approve with blocking findings'],
+
+test('review flow rescope: Phase B accepts a pure fleet receipt as approve', async () => {
+  const fx = await reviewFlowFixture([1]);
+  const phaseA = fx.record();
+  assert.equal(phaseA.pending_reviews[0].reviewReason, undefined, 'round 1 has no prior blocker');
+  const out = fx.phaseB(fx.result, phaseA, { 1: {
+    ...fleetOnlyReceipt,
+    advisories: [{ finding: 'style only', path_line: 'src/1.txt:1' }],
+    summary: 'fleet accept',
+  } });
+  assert.deepEqual(out.recorded, [1]);
+  assert.equal(readState(fx.statePath).tasks[0].status, 'done');
+  const review = x22Events(fx).trim().split('\n').map(JSON.parse)
+    .find((event) => event.type === 'task_adversary_review').data.review;
+  assert.equal(review.verdict, 'approve');
+  assert.deepEqual(review.findings, [{ file: 'src/1.txt', line: 1, summary: 'style only', severity: 'info' }]);
+  assert.equal(review.harness.regions_unreviewed, 0);
+});
+
+for (const [label, receipt] of [
+  ['a fleet receipt with canonical blocking findings and no final_verdict', mixedReceipt],
+  ['a canonical approve that also carries fleet arrays',
+    { ...mixedReceipt, final_verdict: 'approve' }],
 ]) {
   test(`review flow rescope: Phase B refuses ${label}`, async () => {
     const fx = await reviewFlowFixture([1]);
@@ -3415,12 +3575,31 @@ for (const [label, receipt, reason] of [
     assert.deepEqual(out.recorded, []);
     assertUnusableReviewAsk(out, [1]);
     assert.equal(out.blocking_reviews[0].verdict, 'error');
-    assert.ok(x22Events(fx).includes(`malformed review record: ${reason}`));
+    assert.ok(x22Events(fx).includes('malformed review record: mixed fleet and canonical receipt shapes refused'));
     assert.doesNotMatch(x22Events(fx), /"verdict":"approve"/);
     assert.equal(readState(fx.statePath).tasks[0].status, 'pending');
     assert.equal(git(fx.WT, 'rev-parse', 'HEAD'), head);
   });
 }
+
+test('review flow rescope: a fleet revise records blockers and the retry names them', async () => {
+  const fx = await reviewFlowFixture([1]);
+  const phaseA = fx.record();
+  const receipt = {
+    disposition: 'revise',
+    blockers: [{ finding: 'fix task 1', failure: 'still broken', path_line: 'src/1.txt:1', evidence: 'src/1.txt:1' }],
+    advisories: [],
+    regions_unreviewed: 0,
+  };
+  const out = fx.phaseB(fx.result, phaseA, { 1: receipt });
+  assert.equal(out.op, 'rework_blocked_tasks');
+  assert.equal(out.blocking_reviews[0].verdict, 'rework');
+  assert.match(out.blocking_reviews[0].findings[0].summary, /fix task 1/);
+  write(fx.WT, 'src/1.txt', 'fixed candidate\n');
+  const retry = await fx.retry([1]);
+  const job = fx.record(retry).pending_reviews[0];
+  assert.match(job.reviewReason, /Verify resolution of prior blocking finding\(s\) on task 1: fix task 1/);
+});
 
 test('review flow rescope: canonical finding text, location and proof survive Phase B and the next retry brief', async () => {
   const fx = await reviewFlowFixture([1]);

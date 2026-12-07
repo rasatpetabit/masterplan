@@ -193,7 +193,7 @@ consequences and restoration path already stated in the plan/task, following
 ```
 
 The keys are this wave's task ids; values contain only the native C2 `stakes` vocabulary
-(`routine | consequential | critical`) and a nonempty `reason` citing the task's consequences
+(`none | routine | consequential | critical`) and a nonempty `reason` citing the task's consequences
 and restoration path. This is orchestrator judgment, not a prose classifier, numeric score,
 file-count heuristic or implementation-class inference. Changes to what runs, deletion/rewriting
 of data, or security/credentials retain at least `consequential` (the native frontier-strength
@@ -201,13 +201,24 @@ default); use `critical` when a panel is warranted under the policy. `routine` i
 independent check, **not** a review bypass. Pass these stakes/constraints unchanged to the
 harness, and check its served strength under the policy before accepting its receipt.
 
-Sizing is frozen in the existing `review_context.episodes[task_id]` before launch. Omitted
-choices preserve the run-wide defaults (unspecified stakes → `consequential`); run-wide
-`routine` without a task rationale retains today's conservative `consequential` behavior.
+`stakes: "none"` is a whole-wave risk-sizing opt-out, allowed only when host dispatch-map
+discovery is `configured` (an explicit policy object counts). Every task in the wave must be
+sized `none` with a reason; a mixed wave is refused — use `routine` / `consequential` /
+`critical` instead. A valid whole-wave `none` sets `review_context.enabled` false, stores
+`review_context.risk_sizing`, and appends one `wave_adversary_review_not_needed` event on the
+fresh create (a retry does not append another). An unconfigured host refuses `none` and keeps
+built-in per-task review. `none` never reaches a review episode: if it does, dispatch fails
+closed rather than downgrading to `consequential`. An already-launched reviewed wave cannot be
+downgraded to `none` on retry.
+
+Sizing is frozen in the existing `review_context.episodes[task_id]` before launch when review
+stays on. Omitted choices preserve the run-wide defaults (unspecified stakes → `consequential`);
+run-wide `routine` without a task rationale retains today's conservative `consequential` behavior.
 The existing escalation/independence constraints remain floors. Retries and in-flight episodes
-retain their frozen choices, not new file or config values. Explicit sizing arms review even
-when the legacy bundle toggle is off; an omitted/empty map keeps that toggle's existing behavior.
-The finish-time whole-branch review is unchanged. No plan schema or state-task field is added.
+retain their frozen choices, not new file or config values. Explicit non-`none` sizing arms review
+even when the legacy bundle toggle is off; an omitted/empty map keeps that toggle's existing behavior.
+Finish-time whole-branch review is a separate `mp finish-step` decision (`--review-not-needed`
+on a configured host); this file does not clear it. No plan schema or state-task field is added.
 
 A task belongs to the newest dispatch attempt that included it: current record first, then
 `history` newest-first, using `tasks[].task_id` (or `payload[].id` only when `tasks` is absent),

@@ -14,8 +14,10 @@ receipt for the same hash could not approve it; and refusing a contradictory rec
 inside the stored-event reader would change how events from an earlier release are
 read.
 
-Accepting the fleet reviewer receipt shape is also deferred. Trigger: a producer
-sends that shape to `mp`.
+Pure fleet reviewer receipts (`disposition`, `blockers[]`, `advisories[]`,
+`regions_unreviewed`) are accepted at submission and mapped onto the canonical
+record. A receipt that mixes those keys with `final_verdict`, `findings`, or
+`blocking_findings` fails closed. Stored events are not put through this check.
 
 ## Purpose
 

@@ -49,6 +49,15 @@ test('prompt teaches the replacements (mp continue trampoline + mp sweep)', () =
   }
 });
 
+test('prompt teaches owner approvals and fleet risk-sized review deferral', () => {
+  assert.ok(prompt.includes('spec_approval'), 'the spec owner-approval gate must be taught');
+  assert.ok(prompt.includes('plan_approval'), 'the plan owner-approval gate must be taught');
+  assert.ok(prompt.includes('--status=not-needed'), 'pre-execute risk-sizing must name --status=not-needed');
+  assert.ok(prompt.includes('--review-not-needed'), 'finish risk-sizing must name --review-not-needed');
+  assert.ok(prompt.includes('stakes": "none"') || prompt.includes('`"stakes": "none"`') || prompt.includes('whole wave'),
+    'wave risk-sizing must teach whole-wave stakes none');
+});
+
 test('prompt teaches the finish trampoline (mp finish-step op table, T2.4)', () => {
   assert.ok(prompt.includes('mp finish-step'), 'the §2c contract must name mp finish-step');
   for (const op of ['run_verify', 'write_retro', 'run_adversary_review', "gate:'branch_finish'",

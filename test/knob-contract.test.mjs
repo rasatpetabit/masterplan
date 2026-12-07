@@ -554,6 +554,21 @@ async function buildFixture(entry, spec, tag) {
     return { promptMarker: { declared, referenced } };
   }
 
+  if (entry.id === 'PI_SESSION_ID') {
+    // The real resolver: flag, then CLAUDE_CODE_SESSION_ID, then PI_SESSION_ID. Claude's
+    // id is cleared so this knob is the one that changes the resolved session.
+    const bin = path.join(ROOT, 'bin', 'masterplan.mjs').replace(/\\/g, '/');
+    const session = need.PI_SESSION_ID ?? '';
+    const env = { ...mpEnv(), PI_SESSION_ID: session };
+    delete env.CLAUDE_CODE_SESSION_ID;
+    const script = `
+      import { resolveSessionId } from ${JSON.stringify(bin)};
+      process.stdout.write(JSON.stringify({ resolved: resolveSessionId({}) }));
+    `;
+    const out = execFileSync('node', ['--input-type=module', '-e', script], { encoding: 'utf8', env });
+    return { piSession: JSON.parse(out) };
+  }
+
   if (entry.id === 'CLAUDE_CODE_SESSION_ID') {
     // The REAL Guard-D identity observable: buildOwnerIdentity resolves the owner sentinel
     // from the env (via resolveOwnerSelf's session=readEnv seam) — NOT a seeded echo.
