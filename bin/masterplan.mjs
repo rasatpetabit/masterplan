@@ -1158,6 +1158,27 @@ function storedPlanIndexPath(flags) {
   return null;
 }
 
+// Comparison loci for the same-wave overlap checks (prepareWave / validatePlanIndex /
+// mergePlanFragments / analyzePlanSerialization): MAIN from `dir`'s git common dir, the run
+// worktree from state (else derived from its slug). `state` may be null: the sibling state.yml
+// is read when present. Returns {} outside a git repository, which keeps the comparison lexical.
+function comparisonLociOpts(dir, state = undefined) {
+  let mainRoot;
+  try {
+    mainRoot = path.dirname(runGit(dir, ['rev-parse', '--path-format=absolute', '--git-common-dir']));
+  } catch {
+    return {};
+  }
+  let st = state;
+  if (st === undefined) {
+    try { st = parseState(fs.readFileSync(path.join(dir, 'state.yml'), 'utf8')); } catch { st = null; }
+  }
+  const slug = typeof st?.slug === 'string' ? st.slug : '';
+  const recorded = typeof st?.worktree === 'string' ? st.worktree
+    : typeof st?.worktree?.path === 'string' ? st.worktree.path : null;
+  return { loci: { mainRoot, slug, ...(recorded ? { worktree: recorded } : {}) } };
+}
+
 // §7.5: read the predecessor's intent-rejection, if it has one. Only an `intent`-class
 // rejection carries a correction for the successor's interview — an `implementation` rejection
 // says the build was wrong, not that the goal was misunderstood, so it projects the class alone.
@@ -2793,7 +2814,7 @@ async function main() {
           1
         );
       }
-      const errors = validatePlanIndex(index);
+      const errors = validatePlanIndex(index, comparisonLociOpts(path.dirname(path.resolve(p)), state));
       if (errors.length) {
         for (const e of errors) process.stderr.write(`  - ${e}\n`);
         die(`load-plan: ${errors.length} error(s) in ${planIndexPath} — refusing to materialize an invalid plan.`, 1);
@@ -3002,7 +3023,8 @@ async function main() {
       }
       let result;
       try {
-        result = prepareWave(state, planIndex, wave, config, env, reposAllowlist); // throws: non-integer wave / drift
+        result = prepareWave(state, planIndex, wave, config, env, reposAllowlist, undefined,
+          comparisonLociOpts(path.dirname(path.resolve(p)), state)); // throws: non-integer wave / drift / overlap
       } catch (e) {
         die(e.message);
       }
@@ -3457,20 +3479,21 @@ async function main() {
       } catch (e) {
         die(`merge-plan-fragments: --fragments must be valid JSON (${e.message})`, 1);
       }
+      const mergeLoci = comparisonLociOpts(mergeBundleDir, mergeStateEntry ? mergeState : null);
       let index;
       try {
         // schemaVersion left to mergePlanFragments' own SCHEMA_VERSION default (single source of truth).
         // Forward the parsed --meta so mergePlanFragments distils narrative {purpose,problem,solution}
         // into index.meta on the PARALLEL path (mirrors the serial renderPlanMd(index, meta) below).
-        index = mergePlanFragments(fragments, { schemaVersion: meta.schemaVersion, meta });
+        index = mergePlanFragments(fragments, { schemaVersion: meta.schemaVersion, meta, ...mergeLoci });
       } catch (e) {
         die(`merge-plan-fragments: ${e.message}`, 1);
       }
-      const errors = validatePlanIndex(index);
+      const errors = validatePlanIndex(index, mergeLoci);
       if (errors.length) {
         die(`merge-plan-fragments: produced an invalid index:\n  - ${errors.join('\n  - ')}`, 1);
       }
-      const warnings = analyzePlanSerialization(index.tasks);
+      const warnings = analyzePlanSerialization(index.tasks, mergeLoci);
       for (const w of warnings) {
         process.stderr.write(`WARN: ${w.message}\n`);
       }
@@ -3499,12 +3522,13 @@ async function main() {
       } catch (e) {
         die(`validate-plan-index: ${p} is not valid JSON (${e.message})`, 1);
       }
-      const errors = validatePlanIndex(index);
+      const validateLoci = comparisonLociOpts(path.dirname(path.resolve(p)));
+      const errors = validatePlanIndex(index, validateLoci);
       if (errors.length) {
         for (const e of errors) process.stderr.write(`  - ${e}\n`);
         die(`validate-plan-index: ${errors.length} error(s) in ${p}`, 1);
       }
-      const warnings = analyzePlanSerialization(index.tasks);
+      const warnings = analyzePlanSerialization(index.tasks, validateLoci);
       for (const w of warnings) {
         process.stderr.write(`WARN: ${w.message}\n`);
       }

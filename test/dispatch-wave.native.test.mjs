@@ -3999,9 +3999,15 @@ test('review flow invariant: a task is recorded done only on an approving review
     ['ERROR', { ...approve, verdict: 'error' }, 'object, does not approve'],
     ['clean', { verdict: 'clean' }, 'object, does not approve'],
     ['APPROVE', approve, 'object, approves'],
-    // Accepted on purpose: embedded projections and stored events read as they did before this branch
-    // (the receipt contract applies where a receipt is ingested).
-    ['APPROVE with blocking findings', { ...approve, blocking_findings: [finding] }, 'object, approves'],
+    // An embedded approval counts only in its complete projected shape (known issue 4): blocking
+    // findings, or a harness that is not an object or does not report every flag, is refused as
+    // an error review at the recorder.
+    ['APPROVE with blocking findings', { ...approve, blocking_findings: [finding] }, 'object, does not approve'],
+    ['APPROVE with harness false', { ...approve, harness: false }, 'object, does not approve'],
+    ['APPROVE with empty harness', { ...approve, harness: {} }, 'object, does not approve'],
+    ['bare approve with empty harness', { verdict: 'approve', harness: {} }, 'object, does not approve'],
+    ['APPROVE with array harness', { ...approve, harness: [] }, 'object, does not approve'],
+    ['APPROVE with string harness', { ...approve, harness: 'ok' }, 'object, does not approve'],
   ];
   const events = ['none', 'current skipped diagnostic', 'current approval', 'current blocking review', 'earlier approval'];
   const byEvent = await Promise.all(events.map(async (event) => {
@@ -4055,7 +4061,7 @@ test('review flow invariant: a task is recorded done only on an approving review
     t.diagnostic(`${events[i]}: ${JSON.stringify(counts)}`);
     for (const outcome of Object.keys(totals)) totals[outcome] += counts[outcome];
   }
-  assert.equal(totals.done + totals.pending + totals.threw, 600);
+  assert.equal(totals.done + totals.pending + totals.threw, 750);
   assert.ok(completedOnDurableApproval > 0 && completedOnSubmittedApproval > 0);
   assert.ok(totals.threw > 0 && totals.pending > 0);
   assert.deepEqual(failures.sort(), []);
@@ -4326,9 +4332,13 @@ test('holdable review: recorder op matrix distinguishes a selected blocking rece
     ['ERROR', { ...approve, verdict: 'error' }],
     ['clean', { verdict: 'clean' }],
     ['APPROVE', approve],
-    // Accepted on purpose: embedded projections and stored events read as they did before this branch
-    // (the receipt contract applies where a receipt is ingested).
+    // Refused as an error review at the recorder (known issue 4), like the malformed harnesses below.
     ['APPROVE with blocking findings', { ...approve, blocking_findings: [finding] }],
+    ['APPROVE with harness false', { ...approve, harness: false }],
+    ['APPROVE with empty harness', { ...approve, harness: {} }],
+    ['bare approve with empty harness', { verdict: 'approve', harness: {} }],
+    ['APPROVE with array harness', { ...approve, harness: [] }],
+    ['APPROVE with string harness', { ...approve, harness: 'ok' }],
     ['timed-out REWORK', { ...approve, verdict: 'rework', blocking_findings: [finding],
       harness: { ...approve.harness, timed_out: true } }],
   ];
@@ -4340,11 +4350,13 @@ test('holdable review: recorder op matrix distinguishes a selected blocking rece
     const inputs = [['none', undefined], ['matching', input], ['wrong sha', { ...input, sha: 'f'.repeat(64) }]];
     let pending = 0;
     let rework = 0;
+    let cells = 0;
     for (const [name, value] of values) {
       for (const placement of invariantReviewPlacements) {
         for (const [inputName, reviewInput] of inputs) {
           const result = invariantSubmission(fx, placement, value, reviewInput);
           const { out, refusal } = await record({ statePath: fx.statePath, result, finalizeDispatch: true });
+          cells++;
           const after = baseline.heads();
           try {
             if (refusal !== undefined || readState(fx.statePath).tasks[0].status !== 'pending') continue;
@@ -4361,9 +4373,10 @@ test('holdable review: recorder op matrix distinguishes a selected blocking rece
         }
       }
     }
-    return { pending, rework };
+    return { pending, rework, cells };
   }));
   for (const [i, counts] of byEvent.entries()) t.diagnostic(`${events[i]}: ${JSON.stringify(counts)}`);
+  assert.equal(byEvent.reduce((sum, { cells }) => sum + cells, 0), 780);
   assert.deepEqual(failures.sort(), []);
 });
 
