@@ -57,6 +57,23 @@ function mapModelLine(body, file) {
   return { mapped: null, body: match[1] + frontmatter + match[3] + body.slice(match[0].length) };
 }
 
+// Planning judges return a plan or a decomposition, not a verified change, so the governed
+// boundary must not hold them to the verifier contract. Only these three judge-preset agents
+// get `verifierContract: false`; breaker agents keep the default contract.
+const PLANNING_JUDGE_AGENTS = new Set(['mp-planner.md', 'mp-spec-decomposer.md', 'mp-subsystem-planner.md']);
+
+function addPlanningVerifierContract(body, file) {
+  if (!PLANNING_JUDGE_AGENTS.has(file)) return body;
+  const match = body.match(/^(---\r?\n)([\s\S]*?)(^---[ \t]*(?:\r?\n|$))/m);
+  if (!match || match.index !== 0) throw new Error(`${file}: missing frontmatter`);
+  const frontmatter = match[2];
+  if (!/^preset:\s*judge\s*$/m.test(frontmatter) || /^verifierContract:/m.test(frontmatter)) return body;
+  const eol = match[1].endsWith('\r\n') ? '\r\n' : '\n';
+  const withContract = frontmatter.replace(/^(preset:\s*judge[ \t]*)(\r?\n|$)/m,
+    (_, line, end) => `${line}${end || eol}verifierContract: false${end}`);
+  return match[1] + withContract + match[3] + body.slice(match[0].length);
+}
+
 /** Retired host pins refuse before registration writes; never echo their values. */
 function assertNoLaneOverrides(homeDir) {
   const file = join(homeDir, '.config', 'masterplan', 'lane-overrides.json');
@@ -166,7 +183,7 @@ export function runRegister({ agentsDir, targetDir, check, skipSet = SKIP_FOR_PI
     }
 
     const srcBody = readFileSync(join(agentsDir, file), 'utf8');
-    const { body } = mapModelLine(srcBody, file);
+    const body = addPlanningVerifierContract(mapModelLine(srcBody, file).body, file);
     for (const out of outputsFor(file, body)) {
       expectedBare.add(out.rel);
       producedBare.add(out.rel);

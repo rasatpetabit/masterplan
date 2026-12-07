@@ -56,7 +56,11 @@ test('decomposition and recovery instructions explicitly select the plan operati
   const decomposition = text.match(/2\. \*\*Decompose \(unless `serial`\)\.\*\*[\s\S]*?(?=\n3\.)/);
   for (const [name, section] of [['recovery', recovery], ['decomposition', decomposition]]) {
     assert.ok(section, `missing ${name} instructions`);
-    assert.match(section[0], /usecase: 'plan'/, `${name} must explicitly select Pi's plan operation`);
+    // Pi's subagent tool takes a task class, not the retired `usecase` argument; the brief names
+    // the C4 `plan` operation.
+    assert.match(section[0], /taskClass: 'planned-execution'/, `${name} must explicitly select Pi's planning task class`);
+    assert.match(section[0], /the `plan` operation/, `${name} must name the plan operation`);
+    assert.doesNotMatch(section[0], /usecase: 'plan'/, `${name} must not teach the retired usecase argument`);
   }
 });
 

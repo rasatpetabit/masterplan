@@ -127,10 +127,12 @@ host-specific:
   same contracts via its plugin namespace with no model override; Codex remains
   foreground-sequential without recursive wave spawning.
 
-On pi, call **bare** names with the explicit operation:
-`subagent({ agent: 'mp-spec-decomposer', usecase: 'plan' })`.
-A name-only call uses the judge preset's default operation (`decide`), which is
-not the decomposer's plan-only contract. Use `usecase: 'plan'` for both initial
+On pi, call **bare** names with an explicit task class:
+`subagent({ agent: 'mp-spec-decomposer', taskClass: 'planned-execution' })`,
+with the brief stating the C4 `plan` operation. `pi-subagents` no longer accepts
+a `usecase` argument on `subagent`; the retired `usecase: 'plan'` form must not be
+used. A name-only call uses the judge preset's default operation (`decide`), which
+is not the decomposer's plan-only contract. Use this form for both initial
 decomposition and recovery re-dispatch.
 Colon alias files are no longer installed; CC-authored `masterplan:mp-*` names
 still resolve on Claude Code via the plugin loader. A host where

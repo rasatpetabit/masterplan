@@ -49,6 +49,34 @@ test('prompt teaches the replacements (mp continue trampoline + mp sweep)', () =
   }
 });
 
+test('prompt teaches the gated deploy sequence and live_check evidence on run_deploy_step', () => {
+  const row = prompt.split('\n').find((line) => line.startsWith('| `run_deploy_step`'));
+  assert.ok(row, 'the run_deploy_step op row must exist');
+  const authorize = row.indexOf('--deploy-authorize=<group>[<index>]');
+  const done = row.indexOf('--deploy-step-done=<group>[<index>] --exit=<code>');
+  assert.ok(authorize >= 0, 'run_deploy_step must teach --deploy-authorize when op.ask is true');
+  assert.ok(done > authorize, '--deploy-authorize must come before --deploy-step-done');
+  assert.match(row, /separate\*\* call[^|]*never combined with `--deploy-step-done`/);
+  assert.ok(row.includes('--deploy-step-done=live_check[<index>] --exit=<code> --digest-file=<file>'),
+    'a live_check report must pass --digest-file');
+  assert.ok(row.includes('live_check_evidence_missing'), 'the row must name the dead end a missing digest causes');
+  const skill = fs.readFileSync(path.join(ROOT, 'skills', 'masterplan', 'SKILL.md'), 'utf8');
+  for (const needle of ['--deploy-authorize=<group>[<index>]', '--deploy-step-done=<group>[<index>] --exit=<code>', '--digest-file=<file>']) {
+    assert.ok(skill.includes(needle), `SKILL.md must stay in sync: ${needle}`);
+  }
+});
+
+test('prompt requires a Re-review reason on plan re-reviews and no retired Pi usecase argument', () => {
+  const twoB = prompt.slice(prompt.indexOf('## 2b'), prompt.indexOf('## 2c'));
+  const threeB = prompt.slice(prompt.indexOf('## 3b'), prompt.indexOf('## 3c'));
+  for (const [name, section] of [['§2b', twoB], ['§3b', threeB]]) {
+    assert.ok(section.includes('Re-review reason: <decision and missing evidence>'), `${name} must require a Re-review reason line`);
+    assert.match(section, /mp-plan-reviewer/, `${name} must name the plan reviewer`);
+  }
+  assert.doesNotMatch(prompt, /usecase: 'plan'/, 'the retired Pi subagent usecase argument must not be taught');
+  assert.ok(prompt.includes("taskClass: 'planned-execution'"), 'Pi planning dispatch must name the planned-execution task class');
+});
+
 test('prompt teaches owner approvals and fleet risk-sized review deferral', () => {
   assert.ok(prompt.includes('spec_approval'), 'the spec owner-approval gate must be taught');
   assert.ok(prompt.includes('plan_approval'), 'the plan owner-approval gate must be taught');

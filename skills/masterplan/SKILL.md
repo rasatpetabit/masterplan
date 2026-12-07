@@ -123,8 +123,13 @@ without `state.dispatch.fabric: true` refuses dispatch (the legacy path is not r
 
 Deploy groups run in a **fixed order** — `release → install → user_only → live_check`
 (`DEPLOY_GROUP_ORDER` in `lib/finish.mjs`); group order is normative and within a group
-steps run in list order. `done: none` deploys nothing. Deploy steps record via
-`mp finish-step --deploy-step-done=<group>[<index>] --exit=<code>`.
+steps run in list order. `done: none` deploys nothing. A `run_deploy_step` op with
+`ask: true` is first approved and recorded by a separate
+`mp finish-step --deploy-authorize=<group>[<index>]` call (never combined with
+`--deploy-step-done`), which returns the op again with `ask: false`; only then run the step
+and record it via `mp finish-step --deploy-step-done=<group>[<index>] --exit=<code>`. A
+`live_check` step also passes `--digest-file=<file>` (the live-check evidence, written with
+`Write`); without it a `goals_enabled` run dead-ends at `live_check_evidence_missing`.
 
 - **Seed-time flags** (`mp seed`): `--autonomy`, `--complexity`, `--planning-mode`,
   **`--adversary-review=on|off` (default `on`; alias `--codex-review`)**, `--render-images`,

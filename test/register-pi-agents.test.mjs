@@ -447,6 +447,44 @@ test('register-pi-agents discovers historical mp-intent-critic.md, strips its mo
   assert.ok(check.report.some((l) => /OK\s+mp-intent-critic\.md/.test(l)), JSON.stringify(check.report));
 });
 
+test('only the three planning judge agents are registered with verifierContract: false', () => {
+  const targetDir = mkdtempTracked(join(tmpdir(), 'mp-reg-verifier-'));
+  const home = mkdtempTracked(join(tmpdir(), 'mp-reg-verifier-home-'));
+  assert.equal(runRegister({ agentsDir: join(repoRoot, 'agents'), targetDir, check: false, homeDir: home }).registered, 8);
+  const planning = ['mp-planner.md', 'mp-spec-decomposer.md', 'mp-subsystem-planner.md'];
+  const frontmatterOf = (text) => text.match(/^---\r?\n([\s\S]*?)^---/m)[1];
+  for (const name of readdirSync(targetDir).filter((f) => /^mp-.*\.md$/.test(f))) {
+    const installed = readFileSync(join(targetDir, name), 'utf8');
+    const fm = frontmatterOf(installed);
+    const source = readFileSync(join(repoRoot, 'agents', name), 'utf8');
+    if (planning.includes(name)) {
+      assert.match(fm, /^preset: judge\nverifierContract: false$/m, `${name} must carry verifierContract: false after its judge preset`);
+      assert.equal(installed.replace(/^verifierContract: false\n/m, ''), source, `${name}: nothing else may change`);
+    } else {
+      assert.match(fm, /^preset: breaker$/m, `${name} is a breaker`);
+      assert.doesNotMatch(fm, /verifierContract/, `${name}: a breaker keeps the default verifier contract`);
+      assert.equal(installed, source, `${name}: registered unchanged`);
+    }
+  }
+  assert.equal(runRegister({ agentsDir: join(repoRoot, 'agents'), targetDir, check: true, homeDir: home }).drift, 0);
+});
+
+test('verifierContract is added once, only beside preset: judge, and never to other agents', () => {
+  const judge = '---\nname: mp-planner\ndescription: x\npreset: judge\ntools: read\n---\n\nbody\n';
+  const breaker = '---\nname: mp-planner\ndescription: x\npreset: breaker\ntools: read\n---\n\nbody\n';
+  const already = '---\nname: mp-planner\npreset: judge\nverifierContract: false\n---\n\nbody\n';
+  const other = '---\nname: mp-x\ndescription: x\npreset: judge\n---\n\nbody\n';
+  const register = (files) => {
+    const { agentsDir, targetDir } = setupTmpAgents(files);
+    runRegister({ agentsDir, targetDir, check: false, homeDir: mkdtempTracked(join(tmpdir(), 'mp-reg-vc-home-')) });
+    return (name) => readFileSync(join(targetDir, name), 'utf8');
+  };
+  assert.equal(register({ 'mp-planner.md': judge })('mp-planner.md'), judge.replace('preset: judge\n', 'preset: judge\nverifierContract: false\n'));
+  assert.equal(register({ 'mp-planner.md': breaker })('mp-planner.md'), breaker);
+  assert.equal(register({ 'mp-planner.md': already })('mp-planner.md'), already);
+  assert.equal(register({ 'mp-x.md': other })('mp-x.md'), other);
+});
+
 test('manifest prunes managed fallback reviewer copies and preserves unmanaged copies', () => {
   const { agentsDir, targetDir } = setupTmpAgents({ 'mp-x.md': VALID_AGENT });
   for (const rel of ['mp-fallback-reviewer.md', 'masterplan:mp-fallback-reviewer.md']) writeFileSync(join(targetDir, rel), 'historical managed');
