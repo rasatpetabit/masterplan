@@ -1825,7 +1825,7 @@ function coverageProblem(payload, { requireDone = false } = {}) {
     return 'conflicting regions_unreviewed between top-level and harness';
   }
   const hasGaps = disposition && hasOwn(payload, 'gaps');
-  if (hasGaps && (!Array.isArray(payload.gaps) || !payload.gaps.every((g) => typeof g === 'string' && g.trim().length > 0))) {
+  if (hasGaps && (!Array.isArray(payload.gaps) || Array.from(payload.gaps).some((g) => typeof g !== 'string' || g.trim().length === 0))) {
     return 'gaps must be an array of non-empty strings';
   }
   let regions = hasTopRegions ? payload.regions_unreviewed : (hasHarnessRegions ? payload.harness.regions_unreviewed : undefined);
