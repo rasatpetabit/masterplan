@@ -1824,7 +1824,16 @@ function coverageProblem(payload, { requireDone = false } = {}) {
   if (hasTopRegions && hasHarnessRegions && payload.regions_unreviewed !== payload.harness.regions_unreviewed) {
     return 'conflicting regions_unreviewed between top-level and harness';
   }
-  const regions = hasTopRegions ? payload.regions_unreviewed : (hasHarnessRegions ? payload.harness.regions_unreviewed : undefined);
+  const hasGaps = disposition && hasOwn(payload, 'gaps');
+  if (hasGaps && (!Array.isArray(payload.gaps) || !payload.gaps.every((g) => typeof g === 'string' && g.trim().length > 0))) {
+    return 'gaps must be an array of non-empty strings';
+  }
+  let regions = hasTopRegions ? payload.regions_unreviewed : (hasHarnessRegions ? payload.harness.regions_unreviewed : undefined);
+  if (regions === undefined && hasGaps) {
+    regions = payload.gaps.length;
+  } else if (hasGaps && typeof regions === 'number' && Number.isInteger(regions) && payload.gaps.length > regions) {
+    return 'gaps array is longer than regions_unreviewed';
+  }
   if (!(typeof regions === 'number' && Number.isInteger(regions) && regions >= 0)) {
     return 'regions_unreviewed must be a finite non-negative integer';
   }
