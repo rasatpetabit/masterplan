@@ -453,6 +453,58 @@ it('fleet receipt submission maps pure shapes and refuses mixed or textless ones
   }
 });
 
+it('fleet receipt derives regions_unreviewed from a gaps array and refuses malformed or contradictory gaps', () => {
+  const base = { disposition: 'reject', blockers: [], advisories: [] };
+
+  // regions_unreviewed omitted + a well-formed gaps array: derived from its length.
+  const derived = canonicalizeSubmittedReview({ ...base, gaps: ['a', 'b', 'c'] });
+  assert.equal(derived.harness.regions_unreviewed, 3);
+  assert.equal(projectReviewRecord(derived).harness.regions_unreviewed, 3);
+  assert.equal(taskReviewBlocksWave(projectReviewRecord(derived)), true);
+  assert.deepEqual(derived.gaps, ['a', 'b', 'c']);
+
+  // An empty gaps array derives zero (a healthy, complete coverage).
+  const emptyGaps = canonicalizeSubmittedReview({ ...base, disposition: 'accept', gaps: [] });
+  assert.equal(emptyGaps.harness.regions_unreviewed, 0);
+  assert.equal(taskReviewBlocksWave(projectReviewRecord(emptyGaps)), false);
+
+  // Explicit regions_unreviewed stays authoritative and is never overwritten.
+  const both = canonicalizeSubmittedReview({ ...base, gaps: ['a'], regions_unreviewed: 2 });
+  assert.equal(both.harness.regions_unreviewed, 2);
+  const equal = canonicalizeSubmittedReview({ ...base, gaps: ['a'], regions_unreviewed: 1 });
+  assert.equal(equal.harness.regions_unreviewed, 1);
+
+  // scope_covered and gaps survive onto the canonicalized submission.
+  const preserved = canonicalizeSubmittedReview({ ...base, gaps: ['a'], scope_covered: ['src/a.mjs'] });
+  assert.deepEqual(preserved.gaps, ['a']);
+  assert.deepEqual(preserved.scope_covered, ['src/a.mjs']);
+
+  // A harness-supplied explicit count still resolves identically.
+  const fromHarness = canonicalizeSubmittedReview({ ...base, harness: { regions_unreviewed: 1 } });
+  assert.equal(fromHarness.harness.regions_unreviewed, 1);
+
+  // Conflict detection is unchanged, and still fires even with a gaps array present.
+  const conflict = projectReviewRecord(canonicalizeSubmittedReview({
+    ...base, regions_unreviewed: 0, harness: { regions_unreviewed: 1 }, gaps: ['a'],
+  }));
+  assert.equal(conflict.verdict, 'error');
+  assert.match(conflict.summary, /conflicting regions_unreviewed between top-level and harness/);
+
+  for (const [label, receipt, reason] of [
+    ['gaps not an array', { ...base, gaps: 'nope' }, /gaps must be an array of non-empty strings/],
+    ['gaps with a blank entry', { ...base, gaps: ['a', '  '] }, /gaps must be an array of non-empty strings/],
+    ['gaps with a non-string entry', { ...base, gaps: ['a', 1] }, /gaps must be an array of non-empty strings/],
+    ['gaps longer than the explicit count', { ...base, regions_unreviewed: 1, gaps: ['a', 'b'] }, /gaps array is longer than regions_unreviewed/],
+    ['neither regions nor gaps', { ...base }, /non-negative integer regions_unreviewed or gaps array/],
+    ['explicit regions still validated without gaps', { ...base, regions_unreviewed: '0' }, /non-negative integer regions_unreviewed or gaps array/],
+  ]) {
+    const refused = projectReviewRecord(canonicalizeSubmittedReview(receipt));
+    assert.equal(refused.verdict, 'error', label);
+    assert.match(refused.summary, reason, label);
+    assert.equal(taskReviewBlocksWave(refused), true, label);
+  }
+});
+
 it('reviewCompletedTasks accepts a pure fleet receipt and records the canonical verdict', async () => {
   const dir = mkdtempTracked(path.join(os.tmpdir(), 'mp-task-review-fleet-'));
   const statePath = path.join(dir, 'state.yml');
