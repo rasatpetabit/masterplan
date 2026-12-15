@@ -172,12 +172,13 @@ test('unsubmitted legacy model or chain descriptors demand explicit migration', 
 
 const jointTest = (process.env.MASTERPLAN_STANDALONE_CI === '1' && !process.env.W) ? test.skip : test;
 
-jointTest('Task 8 C7 review admission integration: live hook counters exhaust the same subject', async () => {
+jointTest('Task 8 C7 review admission integration: live ledger shares one subject past the advisory threshold', async () => {
   // Joint-checkout dependencies are deliberately external: never use installed
   // routing or silently skip when W is absent (plan 07's integration contract).
   const W = process.env.W;
   assert.ok(W && path.isAbsolute(W) && fs.statSync(W).isDirectory(), 'W must name the absolute joint integration checkout');
-  for (const rel of ['hooks/lib/review_admission.py', 'hooks/lib/rules/review_circuit_breaker.py',
+  for (const rel of ['hooks/lib/payload.py', 'hooks/lib/rules/review_circuit_breaker.py',
+    'hooks/policy/review-circuit-breaker.toml', 'packages/dispatch/bin/dispatch.mjs',
     'pi-subagents/engine/runs/shared/pi-args.ts', 'pi-subagents/engine/runs/shared/model-fallback.ts'])
     assert.ok(fs.existsSync(path.join(W, rel)), `missing joint module: ${rel}`);
   const helper = new URL('./fixtures/task5-panel-integration.mjs', import.meta.url);
@@ -186,8 +187,8 @@ jointTest('Task 8 C7 review admission integration: live hook counters exhaust th
   delete helperEnv.NODE_TEST_CONTEXT;
   delete helperEnv.PYTHONOPTIMIZE;
   const ceiling = Number(execFileSync('python3', ['-c',
-    'import sys; sys.path.insert(0, sys.argv[1]); from lib.review_circuit_config import load; print(load().max_rounds)',
-    path.join(W, 'hooks')], { env: helperEnv, encoding: 'utf8' }).trim());
+    'import sys, tomllib; from pathlib import Path; print(tomllib.loads(Path(sys.argv[1]).read_text())["review_circuit_breaker"]["max_rounds"])',
+    path.join(W, 'hooks/policy/review-circuit-breaker.toml')], { env: helperEnv, encoding: 'utf8' }).trim());
   assert.ok(Number.isInteger(ceiling) && ceiling > 1, 'read the accepted hook policy ceiling');
   const fx = makeNativeFixture({ slug: 'c7-panel-episode', review: { adversary: true, stakes: 'critical' } });
   launchNative(fx);
@@ -199,7 +200,7 @@ jointTest('Task 8 C7 review admission integration: live hook counters exhaust th
     writeWaveDispatchRecord(fx.bundleDir, 1, { ...record, attempt: i + 1, wave_token: `c7-token-${i}` });
     write(fx.WT, 'src/a.txt', `panel edit ${i}\n`);
     // Alternate ordinary and committed-recovery producers, including changed
-    // HEADs. The persisted episode, not any artifact/job/token, owns the budget.
+    // HEADs. The persisted episode, not any artifact/job/token, owns the round count.
     if (i % 2) {
       git(fx.WT, 'add', 'src/a.txt');
       git(fx.WT, 'commit', '-q', '-m', `disposable recovery ${i}`);
@@ -223,13 +224,11 @@ jointTest('Task 8 C7 review admission integration: live hook counters exhaust th
     launches.push({ descriptor, head: git(fx.WT, 'rev-parse', 'HEAD'), attempt: i + 1, token: `c7-token-${i}` });
   }
   const summary = JSON.parse(execFileSync(process.execPath, ['--import', 'tsx', helper.pathname], {
-    cwd: subagents, env: helperEnv, input: JSON.stringify({ W, launches, ceiling, map: dispatchFixture }),
+    cwd: subagents, env: helperEnv, input: JSON.stringify({ W, launches, ceiling }),
     encoding: 'utf8', timeout: 60000,
   }));
-  // Same contract as test/routing-consumer-integration.test.mjs: one counter
-  // reaches ceiling + 1 rounds across both cwds; each reason-less re-review is
-  // denied before charging; re-admission is idempotent; only the round past the
-  // ceiling carries the live circuit's reassessment advisory.
+  // One episode across both checkouts; reason-less re-reviews charge nothing,
+  // readmission is idempotent, and the round past the threshold is advisory.
   assert.deepEqual(summary, { rounds: ceiling + 1, admissions: ceiling + 1, idempotentReadmissions: ceiling + 1,
     reasonDenials: ceiling, thresholdAdvisories: 1, children: ceiling + 1, deniedChildren: 0,
     subject: launches[0].descriptor.subject });

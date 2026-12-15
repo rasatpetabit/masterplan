@@ -1,20 +1,18 @@
-// Joint-checkout C7 admission helper. Drives the live hook review admission
-// (`hooks/lib/review_admission.py` `check(payload, policy)`) against an
-// isolated AGENT_HOOKS_POLICY, SQLite state store and synthetic C1 map, plus the
-// live governed breaker tool allowlist. Synthetic runners only: no provider,
-// child Pi process or production counter store participates.
+// Joint-checkout C7 admission helper. Drives a real Pi pre_tool_use event through
+// the live hook and Dispatch review ledger, plus the governed breaker tool
+// allowlist. No provider, child Pi process or production store participates.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
-const { W, launches, ceiling, map: fixture } = JSON.parse(fs.readFileSync(0, 'utf8'));
+const { W, launches, ceiling } = JSON.parse(fs.readFileSync(0, 'utf8'));
 assert.ok(W && path.isAbsolute(W) && fs.statSync(W).isDirectory());
 const hooks = path.join(W, 'hooks');
-for (const rel of ['hooks/lib/review_admission.py', 'hooks/lib/rules/review_circuit_breaker.py',
-  'pi-subagents/engine/runs/shared/pi-args.ts'])
+for (const rel of ['hooks/lib/payload.py', 'hooks/lib/rules/review_circuit_breaker.py',
+  'packages/dispatch/bin/dispatch.mjs', 'pi-subagents/engine/runs/shared/pi-args.ts'])
   assert.ok(fs.existsSync(path.join(W, rel)), `missing joint module: ${rel}`);
 const { enforceGovernedRoleTools, GOVERNED_BREAKER_READ_ONLY_TOOLS } = await import(
   pathToFileURL(path.join(W, 'pi-subagents/engine/runs/shared/pi-args.ts')).href);
@@ -25,36 +23,40 @@ assert.deepEqual(enforceGovernedRoleTools('breaker', ['read', 'bash']),
   { tools: ['read'], mcpDirectTools: undefined, droppedTools: ['bash'] });
 assert.ok(GOVERNED_BREAKER_READ_ONLY_TOOLS.includes('read') && !GOVERNED_BREAKER_READ_ONLY_TOOLS.includes('bash'));
 
-// One bridge into the live hook package: `check` for admission, the circuit's
-// REVIEW_AGENT_RE for review identity. Payload on stdin, JSON verdict on stdout.
+// Payload on stdin, JSON result on stdout. Ledger inspection is read-only.
 const BRIDGE = String.raw`
-import json, sys
+import json, os, sqlite3, sys
+from pathlib import Path
 sys.path.insert(0, sys.argv[1])
-from lib import registry, review_admission, state
+from lib.payload import from_pi
 from lib.rules import review_circuit_breaker as circuit
 request = json.load(sys.stdin)
 if request["op"] == "agents":
     print(json.dumps({name: bool(circuit.REVIEW_AGENT_RE.search(name)) for name in request["names"]}))
-    sys.exit(0)
-policy = registry.load()
-state.configure(policy.state_db)
-result = review_admission.check(request["payload"], policy)
-print(json.dumps({"blocked": bool(result.blocked), "verdict": result.verdict, "reason": result.reason,
-                  "context": result.context, "system_messages": result.system_messages}))
+elif request["op"] == "ledger":
+    db = Path(os.environ["FLEET_DISPATCH_DB"]).as_uri()
+    with sqlite3.connect(db + "?mode=ro", uri=True) as conn:
+        print(json.dumps({
+            "episodes": conn.execute("SELECT episode_key, repo_root, subject FROM review_episodes").fetchall(),
+            "rounds": conn.execute("SELECT episode_key, cohort_id, reason FROM review_rounds ORDER BY cohort_id").fetchall(),
+            "reservations": conn.execute("SELECT count(*) FROM review_reservations").fetchone()[0],
+        }))
+else:
+    result = circuit.run(from_pi(request["payload"], "pre_tool_use"), {})
+    print(json.dumps(None if result is None else {
+        "blocked": result.blocked, "reason": result.reason, "context": result.context,
+        "explicitAllow": result.explicit_allow,
+    }))
 `;
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'task5-c7-admission-'));
 try {
   const home = path.join(root, 'home');
   fs.mkdirSync(home);
-  const db = path.join(root, 'state.db');
-  const mapPath = path.join(root, 'dispatch-map.json');
-  fs.writeFileSync(mapPath, JSON.stringify(fixture));
-  const policy = path.join(root, 'policy.toml');
-  fs.writeFileSync(policy, `[settings]\nstate_db = ${JSON.stringify(db)}\ndispatch_map = ${JSON.stringify(mapPath)}\n`);
-  const env = { ...process.env, AGENT_HOOKS_POLICY: policy, HOME: home, USERPROFILE: home, PYTHONDONTWRITEBYTECODE: '1' };
-  for (const key of ['PYTHONOPTIMIZE', 'REVIEW_CIRCUIT_BREAKER_FAIL_OPEN', 'NODE_TEST_CONTEXT']) delete env[key];
-  const bridge = (request, cwd) => {
+  const env = { ...process.env, HOME: home, USERPROFILE: home, PYTHONDONTWRITEBYTECODE: '1',
+    FLEET_DISPATCH_DB: path.join(root, 'dispatch.sqlite'), REVIEW_CIRCUIT_BREAKER_FAIL_OPEN: '0' };
+  for (const key of ['PYTHONOPTIMIZE', 'AGENT_HOOKS_POLICY', 'NODE_TEST_CONTEXT']) delete env[key];
+  const bridge = (request, cwd = root) => {
     const out = spawnSync('python3', ['-c', BRIDGE, hooks], { cwd, env, input: JSON.stringify(request),
       encoding: 'utf8', timeout: 30000 });
     assert.equal(out.status, 0, out.stderr + out.stdout);
@@ -62,67 +64,81 @@ try {
   };
 
   // The plan reviewer is counted as a review agent; the planner is not.
-  assert.deepEqual(bridge({ op: 'agents', names: ['mp-plan-reviewer', 'masterplan:mp-plan-reviewer', 'mp-planner'] }, root),
+  assert.deepEqual(bridge({ op: 'agents', names: ['mp-plan-reviewer', 'masterplan:mp-plan-reviewer', 'mp-planner'] }),
     { 'mp-plan-reviewer': true, 'masterplan:mp-plan-reviewer': true, 'mp-planner': false });
 
+  assert.equal(launches.length, ceiling + 1);
   const summary = { rounds: 0, admissions: 0, idempotentReadmissions: 0, reasonDenials: 0,
     thresholdAdvisories: 0, children: 0, deniedChildren: 0, subject: launches[0].descriptor.subject };
-  assert.equal(launches.length, ceiling + 1);
-  const counters = () => JSON.parse(execFileSync('python3', ['-c',
-    'import json, sqlite3, sys; c=sqlite3.connect(sys.argv[1]); print(json.dumps(list(c.execute("select key, value from kv where scope=\'review_rounds\' and key like \'rounds:%\'"))))', db],
-  { encoding: 'utf8' }));
-  let counterKey;
-  const assertRounds = (expected) => {
-    const rows = counters();
-    assert.equal(rows.length, 1, 'linked-worktree and primary-repository launches share one counter');
-    counterKey ??= rows[0][0]; // Hook-owned hashed key; never reproduce its algorithm.
-    assert.equal(rows[0][0], counterKey, 'the canonical episode keeps its counter');
-    assert.equal(JSON.parse(rows[0][1]), expected, 'denials and re-admissions reserve no extra round');
+  const main = summary.subject.split('::')[0];
+  const repoRoot = fs.realpathSync(path.join(main, '.git'));
+  const expectedRounds = new Map();
+  let episode;
+  const assertLedger = () => {
+    const { episodes, rounds, reservations } = bridge({ op: 'ledger' });
+    assert.equal(episodes.length, 1, 'the linked worktree and primary checkout share one episode');
+    episode ??= episodes[0]; // Ledger-owned key, never derive it in the consumer.
+    const [key, repo, subject] = episode;
+    assert.ok(key);
+    assert.equal(repo, repoRoot);
+    if (launches[0].scope?.diff) assert.match(subject, /^diff:/);
+    else assert.equal(subject, summary.subject);
+    assert.deepEqual(episodes[0], episode, 'the same episode persists across head changes and retries');
+    assert.equal(reservations, 0, 'native admission charges directly without leaving reservations');
+    assert.deepEqual(rounds, [...expectedRounds.keys()].sort().map(cohort => [key, cohort, expectedRounds.get(cohort)]),
+      'each admitted cohort charges exactly once; denials and readmissions add no round');
   };
-  const THRESHOLD = new RegExp(`Review reassessment threshold for .*: ${ceiling + 1} rounds launched \\(threshold ${ceiling}\\)`);
 
-  for (const [index, { descriptor, head, attempt, token, map: launchMap }] of launches.entries()) {
+  for (const [index, { descriptor, head, attempt, token, scope }] of launches.entries()) {
     assert.equal(descriptor.subject, summary.subject);
     assert.ok(head && attempt && token);
-    // A replaced C1 map (reordered synthetic reviewer pool) changes reviewer
-    // identity, never the episode subject or its counter.
-    fs.writeFileSync(mapPath, JSON.stringify(launchMap ?? fixture));
-    // Admission alternates the linked checkout and its primary repository;
-    // qualification must not create a second episode for either cwd.
-    const cwd = index % 2 ? descriptor.subject.split('::')[0] : descriptor.repo;
+    // Admit from both checkouts, using the same explicit subject or whole-diff scope.
+    const cwd = index % 2 ? main : descriptor.repo;
     assert.ok(cwd && path.isAbsolute(cwd) && fs.statSync(cwd).isDirectory(), `launch ${index} cwd`);
     const slice = `Review only src/a.txt lines 1-20 for ${index % 2 ? 'recovery identity' : 'artifact identity'}; return at most 4 findings.`;
-    const admit = (task) => bridge({ op: 'check', payload: { harness: 'pi', sessionId: 'isolated-task5', cwd,
-      launchId: `task5-launch-${index}`, launch: { agent: 'breaker', task, cwd, subject: descriptor.subject } } }, cwd);
+    const cohort = `task5-cohort-${index}`;
+    const toolCallId = `task5-launch-${index}`;
+    const admit = (fields = {}, callId = toolCallId) => bridge({ op: 'check', payload: {
+      event: 'tool_call', tool_name: 'subagent', cwd, tool_call_id: callId, native_review_cohort: { id: cohort },
+      tool_input: { agent: 'breaker', task: slice, subject: descriptor.subject, scope, ...fields },
+    } }, cwd);
     let children = 0;
     const round = index + 1;
     if (round >= 2) {
-      // A re-review without a reason is refused fail-closed and charges nothing.
-      const bare = admit(slice);
-      assert.equal(bare.blocked, true, `round ${round} without a reason must be denied`);
-      assert.match(bare.reason, new RegExp(`re-review at round ${round}`));
+      const bare = admit();
+      assert.equal(bare?.blocked, true, `round ${round} without a reason must be denied`);
+      assert.match(bare.reason, new RegExp(`^Round ${round} review of .* requires reviewReason`));
       assert.equal(children, 0);
       summary.reasonDenials++;
       summary.deniedChildren += children;
-      assertRounds(index);
+      assertLedger();
     }
-    const task = round >= 2 ? `${slice}\nRe-review reason: verify updated candidate after findings` : slice;
-    const admitted = admit(task);
-    assert.equal(admitted.blocked, false, admitted.reason);
+    const reason = round >= 2 ? 'Decide whether the repair is ready; verification of the prior finding is missing.' : null;
+    // Exercise both ways the live hook accepts a reason.
+    const fields = !reason ? {} : index % 2 ? { task: `${slice}\nRe-review reason: ${reason}` } : { reviewReason: reason };
+    const assertAdmitted = result => {
+      if (round > ceiling) {
+        assert.equal(result?.blocked, false, result?.reason);
+        assert.equal(result.explicitAllow, false, 'advisory is not explicit permission');
+        assert.match(result.context.join('\n'), new RegExp(`Review round ${round} exceeds advisory threshold \\(${ceiling}\\)`));
+      } else {
+        assert.equal(result, null, `round ${round} is admitted without an advisory`);
+      }
+    };
+    assertAdmitted(admit(fields));
     summary.admissions++;
     summary.rounds = round;
-    assertRounds(round);
-    const advisory = [...admitted.context, ...admitted.system_messages].some(m => THRESHOLD.test(m));
-    // Past the ceiling the live circuit admits only with its reassessment
-    // advisory; exhaustion is a reassessment prompt, not approval.
-    assert.equal(advisory, index === ceiling, `round ${round} threshold advisory`);
-    if (advisory) summary.thresholdAdvisories++;
-    // Re-admitting the same logical launch is idempotent: no second round.
-    const again = admit(task);
-    assert.equal(again.blocked, false, again.reason);
+    if (round > ceiling) summary.thresholdAdvisories++;
+    expectedRounds.set(`native:${cohort}`, reason);
+    assertLedger();
+    // The exact call can be replayed; a different tool call in the already
+    // charged cohort also admits without a new reason or charge.
+    assertAdmitted(admit(fields));
     summary.idempotentReadmissions++;
-    assertRounds(round);
-    children++; // the synthetic runner starts only after admission
+    assertLedger();
+    assertAdmitted(admit({}, `${toolCallId}-sibling`));
+    assertLedger();
+    children++; // the synthetic runner starts only after admission, not for probes
     summary.children += children;
   }
   assert.equal(summary.rounds, ceiling + 1);

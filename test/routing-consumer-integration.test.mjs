@@ -1,14 +1,13 @@
 // Installed-style source copies and synthetic runners only: no installer, Pi
 // process, provider request or production counter store participates in this test.
-// Review admission is the live $W hook (`hooks/lib/review_admission.py`), driven by
-// test/fixtures/task5-panel-integration.mjs against an isolated policy and store.
+// Review admission runs the live $W native hook and Dispatch ledger against
+// disposable SQLite state via test/fixtures/task5-panel-integration.mjs.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const source = fileURLToPath(new URL('..', import.meta.url));
@@ -18,7 +17,8 @@ const helper = fileURLToPath(new URL('./fixtures/task5-panel-integration.mjs', i
 function jointRoot() {
   const W = process.env.W;
   assert.ok(W && path.isAbsolute(W) && fs.statSync(W).isDirectory(), 'W must name the absolute existing joint integration checkout');
-  for (const rel of ['hooks/lib/review_admission.py', 'hooks/lib/rules/review_circuit_breaker.py',
+  for (const rel of ['hooks/lib/payload.py', 'hooks/lib/rules/review_circuit_breaker.py',
+    'hooks/policy/review-circuit-breaker.toml', 'packages/dispatch/bin/dispatch.mjs',
     'pi-subagents/engine/runs/shared/pi-args.ts', 'pi-subagents/engine/runs/shared/model-fallback.ts'])
     assert.ok(fs.existsSync(path.join(W, rel)), `missing joint module: ${rel}`);
   return W;
@@ -52,8 +52,8 @@ async function sandbox(body) {
 }
 function ceilingFromPolicy(env) {
   const value = Number(execFileSync('python3', ['-c',
-    'import sys; sys.path.insert(0, sys.argv[1]); from lib.review_circuit_config import load; print(load().max_rounds)',
-    path.join(jointRoot(), 'hooks')], { env, encoding: 'utf8' }).trim());
+    'import sys, tomllib; from pathlib import Path; print(tomllib.loads(Path(sys.argv[1]).read_text())["review_circuit_breaker"]["max_rounds"])',
+    path.join(jointRoot(), 'hooks/policy/review-circuit-breaker.toml')], { env, encoding: 'utf8' }).trim());
   assert.ok(Number.isInteger(value) && value > 1, 'accepted test policy must supply the ceiling');
   return value;
 }
@@ -61,16 +61,16 @@ function liveAdmission(launches, ceiling, env) {
   const W = jointRoot();
   const result = spawnSync(process.execPath, ['--import', 'tsx', helper], {
     cwd: path.join(W, 'pi-subagents'), env, encoding: 'utf8', timeout: 60000,
-    input: JSON.stringify({ W, launches, ceiling, map: fixture }),
+    input: JSON.stringify({ W, launches, ceiling }),
   });
   assert.equal(result.status, 0, result.stderr + result.stdout);
   const summary = JSON.parse(result.stdout);
   assert.deepEqual(summary, expectedAdmissionSummary(ceiling, launches[0].descriptor.subject));
   console.log(`live C7 admission: ${JSON.stringify(summary)}`);
 }
-// The helper's contract: one counter reaches ceiling + 1 rounds; every re-review
-// without a reason is denied before charging; same-launch re-admission is
-// idempotent; only the round past the ceiling carries the reassessment advisory.
+// One episode reaches ceiling + 1 rounds. Re-reviews without a reason are
+// denied before charging, readmission is idempotent, and the round past the
+// threshold is admitted with an advisory.
 function expectedAdmissionSummary(ceiling, subject) {
   return { rounds: ceiling + 1, admissions: ceiling + 1, idempotentReadmissions: ceiling + 1,
     reasonDenials: ceiling, thresholdAdvisories: 1, children: ceiling + 1, deniedChildren: 0, subject };
@@ -187,7 +187,7 @@ jointTest('installed-style configured and unconfigured entrypoints refresh inten
   }
 }));
 
-jointTest('installed-style task and committed-recovery producers reach live C7 admission and exhaust one persisted episode', () => sandbox(async ({ root, load, env }) => {
+jointTest('installed-style task and committed-recovery producers reach live C7 admission and share one persisted episode past the advisory threshold', () => sandbox(async ({ root, load, env }) => {
   const { writeState } = await load('lib/bundle.mjs');
   const { buildOwnerIdentity } = await load('lib/owner.mjs');
   const { continueRun } = await load('lib/continue.mjs');
@@ -212,7 +212,7 @@ jointTest('installed-style task and committed-recovery producers reach live C7 a
     write(wt, 'src/a.txt', `edit ${i}\n`);
     if (i % 2) { git(wt, 'add', 'src/a.txt'); git(wt, 'commit', '-qm', `recovery ${i}`); }
     const head = git(wt, 'rev-parse', 'HEAD');
-    const out = await reviewNativeResult({ statePath, self, now: 2300, policy: fixture, result,
+    const out = await reviewNativeResult({ statePath, self, now: 2300, policy: reviewerPolicy(i), result,
       ...(i % 2 ? { recoverySelector: { repo: wt, head } } : {}) });
     assert.equal(out.pending_reviews.length, 1, 'masterplan emits one descriptor, not panel seats');
     const [descriptor] = out.pending_reviews; modelFree(descriptor);
@@ -220,12 +220,12 @@ jointTest('installed-style task and committed-recovery producers reach live C7 a
     assert.equal(descriptor.diff_sha, out.tasks[0].review_input.sha);
     assert.equal(descriptor.stakes, 'critical');
     if (i) { assert.equal(descriptor.subject, launches[0].descriptor.subject); assert.notEqual(descriptor.diff_sha, launches[i - 1].descriptor.diff_sha); }
-    launches.push({ descriptor, head, attempt: i + 1, token, map: reviewerPolicy(i) });
+    launches.push({ descriptor, head, attempt: i + 1, token });
   }
   liveAdmission(launches, ceiling, env);
 }));
 
-jointTest('installed-style finish producer reaches live C7 admission and exhausts its unchanged episode across changed heads and retries', () => sandbox(async ({ root, home, install, load, env }) => {
+jointTest('installed-style finish producer reaches live C7 admission and shares a diff episode past the advisory threshold across changed heads and retries', () => sandbox(async ({ root, home, install, load, env }) => {
   const { writeState, readState } = await load('lib/bundle.mjs');
   const { buildOwnerIdentity } = await load('lib/owner.mjs');
   const { acquireOwner } = await load('lib/owner-fs.mjs');
@@ -254,15 +254,20 @@ jointTest('installed-style finish producer reaches live C7 admission and exhaust
       write(wt, 'src/a.txt', `finish repair ${i}\n`); git(wt, 'add', 'src/a.txt'); git(wt, 'commit', '-qm', `finish retry ${i}`);
       step({ verify: 'pass' });
     }
-    const descriptor = step({});
+    // Move the primary branch without moving the merge-base of the review.
+    if (i === 1) git(main, 'commit', '--allow-empty', '-qm', 'unrelated base advance');
+    const descriptor = step({ policy: reviewerPolicy(i) });
     assert.equal(descriptor.op, 'run_adversary_review'); modelFree(descriptor);
     assert.equal(descriptor.subject, readState(statePath).finish_review_subject);
     assert.equal(descriptor.stakes, 'critical');
     if (i) { assert.equal(descriptor.subject, launches[0].descriptor.subject); assert.notEqual(descriptor.head, launches[i - 1].head); }
-    // The harness adapter uses finish's wt/head/base rather than task-review's repo/diff_sha.
-    const diff = git(wt, 'diff', descriptor.base, descriptor.head);
-    launches.push({ descriptor: { ...descriptor, repo: descriptor.wt, diff_sha: createHash('sha256').update(diff).digest('hex') },
-      head: descriptor.head, attempt: i + 1, token: `cutover-finish-${i}`, map: reviewerPolicy(i) });
+    // Pin both ends at descriptor time. Neither a new head nor a change to
+    // the base tip starts a new ledger episode while their merge-base holds.
+    const base = git(wt, 'rev-parse', descriptor.base);
+    if (i === 1) assert.notEqual(base, launches[0].base);
+    launches.push({ descriptor: { ...descriptor, repo: descriptor.wt }, base,
+      scope: { diff: `${base}...${descriptor.head}` },
+      head: descriptor.head, attempt: i + 1, token: `cutover-finish-${i}` });
   }
   liveAdmission(launches, ceiling, env);
   const mapPath = write(home, '.pi/workflows/dispatch-map.json', JSON.stringify(fixture));
