@@ -12,7 +12,7 @@ masterplan v8 is a 5-layer system. Each layer is thin and delegates downward:
   `plan.index.json`, `retro.md`, `events.jsonl` (append-only), and
   `handoff.md`. The `phase` field in `state.yml` is the only authoritative
   progress enum (`brainstorm | plan | execute`).
-- **L1 — Thin shell:** `commands/masterplan.md` (~870-line verb sequencer) +
+- **L1 — Thin shell:** `commands/masterplan.md` (~1000-line verb sequencer) +
   `bin/masterplan.mjs` (filesystem-only subcommands, invoked as `mp`, with the
   local-git exceptions that `record-result` runs git for its split commit and the
   `finish-step` paths commit bundle state via `commitBundle`;

@@ -49,7 +49,7 @@ fit the change.
 | The design-intent integration (interview host contract, schema capture + skill identity, §5.3 convergence, format pin, reconciliation, promotion, checkpoints, knob-contract verification) | [`docs/internals/design-intent-integration.md`](./docs/internals/design-intent-integration.md) |
 | Public-facing overview + install + usage | [`README.md`](./README.md) · [`docs/install.md`](./docs/install.md) · [`docs/verbs.md`](./docs/verbs.md) |
 | Release history + decision rationale per version | [`CHANGELOG.md`](./CHANGELOG.md) |
-| Cross-cutting rules (CD-1…CD-10) + plan-field contract | `docs/conventions/cd-rules.md` · `docs/conventions/plan-annotations.md` |
+| Cross-cutting rules (CD-1…CD-11) + plan-field contract | `docs/conventions/cd-rules.md` · `docs/conventions/plan-annotations.md` |
 | Build/test/lint + contributor discipline | [`docs/development.md`](./docs/development.md) |
 | Agent registration (CC + pi) | CC: model-free `agents/` → `masterplan:mp-*` (plugin loader, host inheritance). Pi: `bin/register-pi-agents.mjs` produces bare `mp-*.md` only, preserving names, presets, tools and C4 common/operation contracts; older model hints are stripped without a map. Governed preparation enforces breaker read-only tools. Managed colon leftovers are removed; `--check` reports drift. Delivery is separately gated. See [`docs/development.md`](./docs/development.md) §"Never silently inline a delegated role" |
 | Active plans (current work) | `docs/masterplan/*/state.yml` (source of truth per CD-7) |

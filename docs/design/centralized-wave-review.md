@@ -2,7 +2,7 @@
 
 **Status:** Implemented
 
-**Implemented:** 2026-08-07 (see commits and corresponding [plan doc](docs/masterplan/.implemented-plan-archive/2026-08-07-centralized-wave-review.md))
+**Implemented:** 2026-08-07 (see commits and corresponding [plan doc](../masterplan/.implemented-plan-archive/2026-08-07-centralized-wave-review.md))
 
 **Note (2026-12-03):** The "Review payload" decision stands: one whole-repository
 payload. A task-scoped payload was designed and reviewed on 2026-12-03 and

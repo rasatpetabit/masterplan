@@ -44,7 +44,7 @@ masterplan v8 is a five-layer system. Each layer delegates downward and never wr
                         │ read / atomic write (CD-7)
 ┌───────────────────────▼─────────────────────────────────────┐
 │  L1 — Thin shell                                             │
-│  commands/masterplan.md  (~870-line verb sequencer)          │
+│  commands/masterplan.md  (~1000-line verb sequencer)         │
 │  bin/masterplan.mjs  (mp — filesystem-only subcommands)      │
 │  lib/resume.mjs  (pure decideNextAction)                     │
 │  ← SOLE durable state writer; git commit/checkout live here  │
@@ -71,7 +71,7 @@ masterplan v8 is a five-layer system. Each layer delegates downward and never wr
 ┌───────────────────────▼─────────────────────────────────────┐
 │  L4 — Doctor                                                 │
 │  bin/doctor.mjs  dispatcher                                  │
-│  lib/doctor/*.mjs  (23 check modules, auto-discovered)       │
+│  lib/doctor/*.mjs  (24 check modules, auto-discovered)       │
 │  ← Finding {id, severity, summary, fix}; non-zero on ERROR   │
 └─────────────────────────────────────────────────────────────┘
 ```
@@ -134,7 +134,7 @@ Codex hosts the orchestrator under `/masterplan:masterplan`. See [Codex hosting]
 
 ```
 /masterplan status               # active bundle summary
-/masterplan doctor               # structural lint (23 check modules)
+/masterplan doctor               # structural lint (24 check modules)
 ```
 
 ---
@@ -284,7 +284,7 @@ Crash before a commit is safe: `state.yml` leads git, so `decideNextAction` re-d
 
 ## Doctor
 
-`node bin/doctor.mjs` runs 23 check modules under `lib/doctor/*.mjs`, auto-discovered alphabetically. Each module exports:
+`node bin/doctor.mjs` runs 24 check modules under `lib/doctor/*.mjs`, auto-discovered alphabetically. Each module exports:
 
 ```js
 check(repoRoot, opts) -> Finding[]

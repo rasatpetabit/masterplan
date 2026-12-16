@@ -12,7 +12,7 @@ tags: [masterplan, claude-code, codex, plugin, orchestration, agents]
 `masterplan` is a Claude Code and Codex CLI plugin implementing the
 `/masterplan` command: a resumable **brainstorm → plan → execute → finish**
 workflow for durable multi-hour engineering work, built on top of the
-`obra/superpowers` skills suite. Current release: v9.10.1 (MIT license).
+`obra/superpowers` skills suite. Current release: v10.3.0 (MIT license).
 
 The core design principle is that **state lives on disk, not in the chat
 session** — a run bundle at `docs/masterplan/<slug>/` (`state.yml`, `spec.md`,
@@ -33,10 +33,10 @@ bundle and resume exactly where it left off.
 | Layer | Component | Role |
 |---|---|---|
 | L0 | `docs/masterplan/<slug>/` run bundle | Durable disk state: `state.yml`, `spec.md`, `plan.md`, `plan.index.json`, `events.jsonl`, `retro.md`, `handoff.md` |
-| L1 | `commands/masterplan.md` (~800-line sequencer), `bin/masterplan.mjs` (`mp` CLI), `lib/resume.mjs` (`decideNextAction`) | Thin shell; **sole durable state writer**; owns git commit/checkout |
+| L1 | `commands/masterplan.md` (~1000-line sequencer), `bin/masterplan.mjs` (`mp` CLI), `lib/resume.mjs` (`decideNextAction`) | Thin shell; **sole durable state writer**; owns git commit/checkout |
 | L2 | `lib/dispatch-wave.mjs`, `lib/dispatch/`, `lib/wave.mjs`, `lib/plan-merge.mjs` | Native wave dispatcher (fabric path): one wave per launch; returns digests/fragments only, never writes disk/git |
 | L3 | `agents/mp-*.md` (`mp-adversarial-reviewer`, `mp-alignment-auditor`, `mp-intent-assessor`, `mp-intent-critic`, `mp-plan-reviewer`, `mp-planner`, `mp-spec-decomposer`, `mp-subsystem-planner`) | Stateless subagents dispatched per task |
-| L4 | `bin/doctor.mjs`, `lib/doctor/*.mjs` | Structural lint across 23 auto-discovered check modules (incl. `pi-agent-registration`); validates run-bundle integrity |
+| L4 | `bin/doctor.mjs`, `lib/doctor/*.mjs` | Structural lint across 24 auto-discovered check modules (incl. `pi-agent-registration`); validates run-bundle integrity |
 
 ## Key components
 
@@ -67,7 +67,7 @@ is not itself a `phase` value.
 - [`docs/internals/wave-dispatch.md`](../docs/internals/wave-dispatch.md) — L2 wave-dispatch engine
 - [`docs/internals/doctor.md`](../docs/internals/doctor.md) — L4 doctor subsystem
 - [`docs/internals/plan-parser.md`](../docs/internals/plan-parser.md), [`docs/internals/task-verification.md`](../docs/internals/task-verification.md), [`docs/internals/deferred-followups.md`](../docs/internals/deferred-followups.md) — other internals
-- [`docs/conventions/cd-rules.md`](../docs/conventions/cd-rules.md) — cross-cutting CD-1..CD-10 rules
+- [`docs/conventions/cd-rules.md`](../docs/conventions/cd-rules.md) — cross-cutting CD-1..CD-11 rules
 - [`docs/conventions/plan-annotations.md`](../docs/conventions/plan-annotations.md) — plan-field contract
 - [`docs/development.md`](../docs/development.md) — build/test/lint, contributor discipline
 - [`docs/coordination-playbook.md`](../docs/coordination-playbook.md) — multi-agent GitHub-issue coordination (`mp:run-<slug>` publish/follow)
