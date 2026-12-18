@@ -396,8 +396,9 @@ read `autonomy`; it only ever returns real actions). Under `autonomy ∈ {loose,
 **auto-progresses** and does NOT manufacture an end-of-turn question.
 
 **The COMPLETE stop-set** — the *only* things that may end a turn with an AUQ under loose/full; if the
-turn hit none of these, it MUST auto-progress, not ask. Turn endings in general follow the host's turn-end contract when one is configured — this list enumerates masterplan's durable
-gates under that contract and restates nothing from it:
+turn hit none of these, it MUST auto-progress, not ask. This section owns masterplan's autonomy stop-set
+directly (general turn endings follow any configured host turn-end contract, while `<mp-autoprogress>`
+signals an authorized auto-progress close to it):
 
 - The §2 `ask:'gate'` op for any durable gate: `branch_finish`, `publication`, `verification_failed`, `no_verification_command`, `docs_normalize`, `intent_unmet`, `deploy_failed`, `deploy_indeterminate`, `no_definition_of_done`, `final_check_invalid`, `live_check_evidence_missing`, `intent_confirm`, `push_archive`, `version_not_bumped` — plus `ask:'push-probe-indeterminate'` (a re-probe could not verify the install push; halt and re-run, never record `pushed: no`), `ask:'legacy-marker-unreconcilable'`, `ask:'review-episode-ineligible'`, `ask:'handback'`, and `ask:'spec_gate_rearmed'`.
 - **`spec_approval` and `plan_approval`** — mandatory operator stops at every autonomy level (`gated`, `loose`, and `full`), independent of whether the adversary review at that gate ran or was risk-sized `not-needed`. Present the spec (`spec.md` + `goals.md`) or the plan (`plan.md` + `plan.index.json`) via AUQ (Gate 2). A review record is not owner approval.
